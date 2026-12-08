@@ -4,7 +4,6 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/widgets.dart';
 import 'package:jp_pip/jp_pip.dart';
 
-import 'core.dart';
 import 'session.dart';
 
 /// Giữ app chạy khi chuyển sang app khác (iOS): phát âm thanh im lặng ở chế độ nền "audio"
@@ -18,6 +17,7 @@ class BgKeep with WidgetsBindingObserver {
 
   AudioPlayer? _p;
   bool _on = false;
+  bool _syncing = false, _syncAgain = false;
 
   static void init() {
     WidgetsBinding.instance.addObserver(_i);
@@ -27,15 +27,12 @@ class BgKeep with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
     active = s == AppLifecycleState.resumed;
-    // Dấu "lõi C đang chạy" chỉ có nghĩa khi app ở foreground (iOS có thể tự đóng app nền).
-    JvmCore.markRunning(active && EmuRuntime.sessions.values.any((e) => e.usesCore));
     _notice();
     for (final e in EmuRuntime.sessions.values) {
-      e.syncDraw();
-    }
-    if (active) {
-      for (final e in EmuRuntime.sessions.values) {
+      if (active) {
         e.resume();
+      } else {
+        e.suspendView();
       }
     }
     _sync();
@@ -56,6 +53,22 @@ class BgKeep with WidgetsBindingObserver {
   Future<void> _sync() async {
     _notice();
     if (!Platform.isIOS) return;
+    if (_syncing) {
+      _syncAgain = true;
+      return;
+    }
+    _syncing = true;
+    try {
+      do {
+        _syncAgain = false;
+        await _syncAudio();
+      } while (_syncAgain);
+    } finally {
+      _syncing = false;
+    }
+  }
+
+  Future<void> _syncAudio() async {
     final need = EmuRuntime.sessions.isNotEmpty;
     try {
       if (need && !_on) {

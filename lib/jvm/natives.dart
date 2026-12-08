@@ -362,9 +362,7 @@ void installCore(Vm vm) {
     return null;
   });
   vm.reg(T, 'sleep', '(J)V', (v, t, a) {
-    final until = v.clock.elapsedMilliseconds + i(a, 0);
-    t.blocker = () => v.clock.elapsedMilliseconds >= until;
-    t.yieldReq = true;
+    v.sleepThread(t, i(a, 0));
     return null;
   }, isStatic: true);
   vm.reg(T, 'yield', '()V', (v, t, a) { t.yieldReq = true; return null; }, isStatic: true);

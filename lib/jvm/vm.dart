@@ -126,7 +126,13 @@ class JThread {
   final List<Frame> frames = [];
   JObject? obj;
   bool done = false, daemon = false, yieldReq = false, notified = false;
-  bool Function()? blocker;
+  bool Function()? _blocker;
+  int? _sleepUntil;
+  bool Function()? get blocker => _blocker;
+  set blocker(bool Function()? value) {
+    _blocker = value;
+    _sleepUntil = null;
+  }
   void Function()? onWake;
   dynamic retVal;
   JObject? uncaught;
@@ -167,6 +173,7 @@ class Vm {
   bool stopped = false;
   JThread? mainThread;
   final Map<String, dynamic> props = {};
+  Completer<void>? _schedulerWake;
 
   Vm();
 
@@ -209,6 +216,8 @@ class Vm {
     final bytes = jarClasses[name];
     if (bytes == null) throw ex('java/lang/NoClassDefFoundError', name);
     final cf = ClassFile(bytes);
+    // MethodInfo giữ view của bytecode; không cần giữ thêm tham chiếu qua map.
+    jarClasses.remove(name);
     final k = JClass(name)..cf = cf;
     classes[name] = k;
     k.isInterface = (cf.access & 0x200) != 0;
@@ -406,13 +415,12 @@ class Vm {
     return callSync(m, [o, ...args]);
   }
 
-  void _pushFrame(JThread t, JMethod m, List<dynamic> args) {
+  void _pushFrame(JThread t, JMethod m, List<dynamic> args, {int start = 0, int? count}) {
     final info = m.info!;
     final code = info.code ?? (throw ex('java/lang/AbstractMethodError', '${m.cls.name}.${m.name}'));
-    final loc = List<dynamic>.filled(info.maxLocals < args.length ? args.length : info.maxLocals, null);
-    for (var i = 0; i < args.length; i++) {
-      loc[i] = args[i];
-    }
+    final n = count ?? args.length;
+    final loc = List<dynamic>.filled(math.max(info.maxLocals, n), null);
+    loc.setRange(0, n, args, start);
     t.frames.add(Frame(m, loc, List<dynamic>.filled(info.maxStack + 2, null), code));
   }
 
@@ -421,15 +429,66 @@ class Vm {
     final t = JThread(_nextTid++)..obj = obj;
     _pushFrame(t, m, args);
     threads.add(t);
+    _wakeScheduler();
     return t;
+  }
+
+  /// Chỉ Thread.sleep có thời điểm thức dậy xác định trước.
+  void sleepThread(JThread t, int milliseconds) {
+    final until = clock.elapsedMilliseconds + milliseconds;
+    t.blocker = () => clock.elapsedMilliseconds >= until;
+    t._sleepUntil = until;
+    t.yieldReq = true;
+  }
+
+  void _wakeScheduler() {
+    final wake = _schedulerWake;
+    if (wake != null && !wake.isCompleted) wake.complete();
+  }
+
+  Future<void> _waitForWork() async {
+    if (stopped) return;
+    final now = clock.elapsedMilliseconds;
+    int? delay;
+    void sooner(int ms) {
+      final d = math.max(1, ms);
+      if (delay == null || d < delay!) delay = d;
+    }
+
+    for (final t in threads) {
+      final until = t._sleepUntil;
+      // Monitor, join, I/O và các blocker chưa có tín hiệu riêng vẫn poll.
+      sooner(until == null ? 8 : until - now);
+    }
+    for (final timer in timers) {
+      if (!timer.cancelled) sooner(timer.due - now);
+    }
+
+    final wake = Completer<void>();
+    _schedulerWake = wake;
+    // Giới hạn thời gian của timer host cho các deadline Java rất xa.
+    final ms = delay;
+    final alarm = ms == null ? null : Timer(
+      Duration(milliseconds: math.min(ms, 86400000)), _wakeScheduler,
+    );
+    try {
+      await wake.future;
+    } finally {
+      alarm?.cancel();
+      _schedulerWake = null;
+    }
   }
 
   /// Khởi động tiến trình điều phối: chia lát thời gian cho các luồng Java.
   Future<void> runScheduler() async {
+    final sw = Stopwatch();
     while (!stopped) {
-      final sw = Stopwatch()..start();
+      sw..reset()..start();
       var ran = false;
-      for (final t in List<JThread>.of(threads)) {
+      // Luồng mới được nối cuối danh sách; xử lý ở vòng sau.
+      final count = threads.length;
+      for (var i = 0; i < count; i++) {
+        final t = threads[i];
         if (stopped) break;
         if (t.done) continue;
         final b = t.blocker;
@@ -457,7 +516,12 @@ class Vm {
       }
       threads.removeWhere((t) => t.done);
       _tickTimers();
-      await Future.delayed(Duration(milliseconds: ran && sw.elapsedMilliseconds < 12 ? 1 : 8));
+      if (stopped) break;
+      if (ran) {
+        await Future<void>.delayed(Duration(milliseconds: sw.elapsedMilliseconds < 12 ? 1 : 8));
+      } else {
+        await _waitForWork();
+      }
     }
   }
 
@@ -466,12 +530,23 @@ class Vm {
   /// Hẹn giờ java.util.Timer: [due] theo đồng hồ VM; period > 0 = lặp.
   final List<VmTimer> timers = [];
 
+  void addTimer(VmTimer timer) {
+    timers.add(timer);
+    _wakeScheduler();
+  }
+
+  void cancelTimer(VmTimer timer) {
+    timer.cancelled = true;
+    _wakeScheduler();
+  }
+
   void _tickTimers() {
     if (timers.isEmpty) return;
     final now = clock.elapsedMilliseconds;
-    for (final e in List<VmTimer>.of(timers)) {
+    for (var i = 0; i < timers.length;) {
+      final e = timers[i];
       if (e.cancelled) {
-        timers.remove(e);
+        timers.removeAt(i);
         continue;
       }
       if (e.due <= now) {
@@ -480,9 +555,11 @@ class Vm {
         if (e.period > 0) {
           e.due += e.period;
         } else {
-          timers.remove(e);
+          timers.removeAt(i);
+          continue;
         }
       }
+      i++;
     }
   }
 
@@ -544,7 +621,10 @@ class Vm {
     return placeholder;
   }
 
-  void stop() => stopped = true;
+  void stop() {
+    stopped = true;
+    _wakeScheduler();
+  }
 
   // ---------------- khởi tạo lớp ----------------
   bool _initClass(JThread t, JClass c) {
@@ -1156,12 +1236,11 @@ class Vm {
                 if (target.isAbstract || target.info == null || target.info!.code == null) {
                   throw ex('java/lang/AbstractMethodError', '${target.cls.name}.${target.name}');
                 }
-                final args = st.sublist(sp - n, sp);
                 sp -= n;
                 f.sp = sp;
                 f.pc = pc;
                 if (target.info!.isSynchronized) {
-                  final lo = isStatic ? classObject(target.cls) : args[0] as JObject;
+                  final lo = isStatic ? classObject(target.cls) : st[sp] as JObject;
                   if (!nested && lo.lockOwner != null && !identical(lo.lockOwner, t)) {
                     // chờ khoá: chạy lại lệnh gọi sau
                     sp += n;
@@ -1172,11 +1251,13 @@ class Vm {
                   }
                   lo.lockOwner = t;
                   lo.lockCount++;
-                  _pushFrame(t, target, args);
+                  _pushFrame(t, target, st, start: sp, count: n);
                   t.frames.last.lock = lo;
                 } else {
-                  _pushFrame(t, target, args);
+                  _pushFrame(t, target, st, start: sp, count: n);
                 }
+                // Slot đối số đã chuyển sang frame mới, bỏ tham chiếu cũ.
+                st.fillRange(sp, sp + n, null);
                 continue outer;
               }
               break;

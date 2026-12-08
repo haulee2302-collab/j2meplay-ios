@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../emu/screens_ui.dart';
+import '../emu/frame_view.dart';
 import '../emu/session.dart';
 import '../game/connection.dart';
 import '../game/keypad.dart';
@@ -120,8 +121,8 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
           child: Container(
             color: Jp.surface,
             child: AnimatedBuilder(
-              animation: Listenable.merge([s, s.frame]),
-              builder: (_, __) => Stack(fit: StackFit.expand, children: [
+              animation: s,
+              builder: (_, __) => EmuFrameView(session: s, builder: (_) => Stack(fit: StackFit.expand, children: [
                 if (s.frame.value != null)
                   Listener(
                     behavior: HitTestBehavior.opaque,
@@ -139,7 +140,7 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
                     child: Text(s.status, maxLines: 3, textAlign: TextAlign.center, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: s.error ? Jp.danger : Jp.text)),
                   ),
                 if (main && s.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: s.midp!)),
-              ]),
+              ])),
             ),
           ),
         );

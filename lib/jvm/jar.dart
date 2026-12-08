@@ -24,7 +24,7 @@ JarInfo loadJar(Vm vm, Uint8List bytes) {
     } else {
       final key = f.name.startsWith('/') ? f.name.substring(1) : f.name;
       vm.jarResources.addLazy(key, f);
-      if (f.name.toUpperCase() == 'META-INF/MANIFEST.MF') manifest = utf8.decode(Uint8List.fromList(f.content as List<int>), allowMalformed: true);
+      if (f.name.toUpperCase() == 'META-INF/MANIFEST.MF') manifest = utf8.decode(f.content as List<int>, allowMalformed: true);
     }
   }
   final attrs = <String, String>{};

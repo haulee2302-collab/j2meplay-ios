@@ -17,7 +17,8 @@ class LazyJarMap extends MapBase<String, Uint8List> {
     if (d != null) return d;
     final f = _lazy.remove(key);
     if (f == null) return null;
-    final b = Uint8List.fromList(f.content as List<int>);
+    final content = f.content as List<int>;
+    final b = content is Uint8List ? content : Uint8List.fromList(content);
     _done[key as String] = b;
     return b;
   }

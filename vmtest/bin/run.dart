@@ -31,6 +31,7 @@ Future<void> main(List<String> args) async {
     final vm = createVm(onLog: (s) { if (log.length < 400) log.add(s); })..traceThrows = true;
     String status = 'OK';
     Midp? m;
+    void Function()? closeNet;
     var paints = 0;
     try {
       vm.mainThread = vm.uiThread;
@@ -40,7 +41,7 @@ Future<void> main(List<String> args) async {
       } else {
         m = Midp(vm, 240, 320, info.attrs);
         m.install();
-        installNet(m, null);
+        closeNet = installNet(m, null);
         m.onFrame = () => paints++;
         final mid = vm.newInstance(info.midletClass!);
         unawaited(vm.runScheduler());
@@ -56,6 +57,8 @@ Future<void> main(List<String> args) async {
     } catch (e, st) {
       status = 'LỖI DART: $e\n${st.toString().split('\n').take(6).join('\n')}';
     }
+    closeNet?.call();
+    m?.destroy();
     vm.stop();
     final errs = log.where((l) => l.startsWith('Lỗi') || l.startsWith('Ngoại lệ')).toList();
     if (status == 'OK' && errs.isNotEmpty) status = 'CÓ LỖI LÚC CHẠY';

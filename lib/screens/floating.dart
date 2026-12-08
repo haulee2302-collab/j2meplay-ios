@@ -5,6 +5,7 @@ import '../game/connection.dart';
 import '../game/keypad.dart';
 import '../game/midp.dart';
 import '../emu/session.dart';
+import '../emu/frame_view.dart';
 import '../emu/store.dart';
 import '../emu/game_screen.dart';
 import '../icons.dart';
@@ -258,13 +259,22 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
     super.initState();
     s = EmuRuntime.sessions[widget.inst.id];
     s?.addListener(_t);
-    s?.frame.addListener(_t);
+    EmuRuntime.changed.addListener(_syncSession);
+  }
+
+  void _syncSession() {
+    final next = EmuRuntime.sessions[widget.inst.id];
+    if (identical(next, s)) return;
+    s?.removeListener(_t);
+    s = next;
+    s?.addListener(_t);
+    _t();
   }
 
   @override
   void dispose() {
+    EmuRuntime.changed.removeListener(_syncSession);
     s?.removeListener(_t);
-    s?.frame.removeListener(_t);
     super.dispose();
   }
 
@@ -342,7 +352,7 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
               aspectRatio: inst.width / inst.height,
               child: LayoutBuilder(builder: (ctx, box) {
                 void touch(String ph, Offset p) => ses.pointer(ph, (p.dx / box.maxWidth * inst.width).clamp(0, inst.width - 1).toInt(), (p.dy / box.maxHeight * inst.height).clamp(0, inst.height - 1).toInt());
-                return Stack(fit: StackFit.expand, children: [
+                return EmuFrameView(session: ses, builder: (_) => Stack(fit: StackFit.expand, children: [
                   Container(color: Jp.bgFaint),
                   if (ses.frame.value != null)
                     Listener(
@@ -360,7 +370,7 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
                       alignment: Alignment.center,
                       child: Text(ses.status, maxLines: 3, textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: ses.error ? Jp.danger : const Color(0xFF1769D9))),
                     ),
-                ]);
+                ]));
               }),
             ),
             if (keypad) FittedBox(fit: BoxFit.fitWidth, child: SizedBox(width: 360, child: Container(color: Jp.surface, child: Keypad(ses.keys)))),

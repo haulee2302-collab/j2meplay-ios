@@ -129,9 +129,13 @@ class Gfx {
       if (y > maxY) maxY = y;
     }
     final y0 = math.max(minY.floor(), math.max(cy, 0)), y1 = math.min(maxY.ceil(), math.min(cy + ch, s.h) - 1);
+    final cross = <double>[];
+    final left = math.max(cx, 0), right = math.min(cx + cw, s.w);
+    final alpha = color >>> 24;
+    if (alpha == 0 || left >= right) return;
     for (var y = y0; y <= y1; y++) {
       final fy = y + 0.5;
-      final cross = <double>[];
+      cross.clear();
       for (var i = 0; i < n; i++) {
         final j = (i + 1) % n;
         final ya = ys[i], yb = ys[j];
@@ -141,9 +145,15 @@ class Gfx {
       }
       cross.sort();
       for (var k = 0; k + 1 < cross.length; k += 2) {
-        final xa = cross[k].round(), xb = cross[k + 1].round();
-        for (var x = xa; x < xb; x++) {
-          _put(x, y, color);
+        final xa = math.max(left, cross[k].round()), xb = math.min(right, cross[k + 1].round());
+        if (xa >= xb) continue;
+        final row = y * s.w;
+        if (alpha == 255) {
+          s.px.fillRange(row + xa, row + xb, color);
+        } else {
+          for (var i = row + xa; i < row + xb; i++) {
+            s.px[i] = blend(s.px[i], color);
+          }
         }
       }
     }
@@ -229,29 +239,69 @@ class Gfx {
     final x1 = math.min(math.min(dx + dw, cx + cw), s.w), y1 = math.min(math.min(dy + dh, cy + ch), s.h);
     if (x0 >= x1 || y0 >= y1) return;
     final sp = src.px, dp = s.px;
+    // Ánh xạ điểm đầu và bước nguồn một lần cho mỗi phép biến đổi.
+    final stride = src.w;
+    final (u0, v0, stepX, stepY) = switch (trans) {
+      0 => (0, 0, 1, stride),
+      1 => (0, sh - 1, 1, -stride),
+      2 => (sw - 1, 0, -1, stride),
+      3 => (sw - 1, sh - 1, -1, -stride),
+      4 => (0, 0, stride, 1),
+      5 => (0, sh - 1, -stride, 1),
+      6 => (sw - 1, 0, stride, -1),
+      _ => (sw - 1, sh - 1, -stride, -1),
+    };
+    var sourceRow = (sy + v0) * stride + sx + u0 + (x0 - dx) * stepX + (y0 - dy) * stepY;
     for (var y = y0; y < y1; y++) {
-      final j = y - dy;
+      var source = sourceRow;
+      var dest = y * s.w + x0;
       for (var x = x0; x < x1; x++) {
-        final i = x - dx;
-        int u, v;
-        switch (trans) {
-          case 0: u = i; v = j; break;
-          case 1: u = i; v = sh - 1 - j; break;
-          case 2: u = sw - 1 - i; v = j; break;
-          case 3: u = sw - 1 - i; v = sh - 1 - j; break;
-          case 4: u = j; v = i; break;
-          case 5: u = j; v = sh - 1 - i; break;
-          case 6: u = sw - 1 - j; v = i; break;
-          default: u = sw - 1 - j; v = sh - 1 - i; break;
-        }
-        final c = sp[(sy + v) * src.w + sx + u];
+        final c = sp[source];
         final a = c >>> 24;
         if (a == 255) {
-          dp[y * s.w + x] = c;
+          dp[dest] = c;
         } else if (a != 0) {
-          dp[y * s.w + x] = blend(dp[y * s.w + x], c);
+          dp[dest] = blend(dp[dest], c);
         }
+        source += stepX;
+        dest++;
       }
+      sourceRow += stepY;
+    }
+  }
+
+  /// Vẽ trực tiếp mảng ARGB Java, không cấp phát framebuffer trung gian.
+  void drawRgb(List<dynamic> data, int offset, int scan, int x, int y,
+      int w, int h, bool processAlpha) {
+    if (w <= 0 || h <= 0) return;
+    final last = offset + (h - 1) * scan;
+    // Kiểm tra toàn bộ vùng nguồn, kể cả phần sẽ bị clip.
+    RangeError.checkValidRange(
+        math.min(offset, last), math.max(offset, last) + w, data.length);
+    x += tx;
+    y += ty;
+    final x0 = math.max(math.max(x, cx), 0);
+    final y0 = math.max(math.max(y, cy), 0);
+    final x1 = math.min(math.min(x + w, cx + cw), s.w);
+    final y1 = math.min(math.min(y + h, cy + ch), s.h);
+    if (x0 >= x1 || y0 >= y1) return;
+    final pixels = s.px;
+    var sourceRow = offset + (y0 - y) * scan + x0 - x;
+    for (var py = y0; py < y1; py++) {
+      var source = sourceRow;
+      var dest = py * s.w + x0;
+      for (var px = x0; px < x1; px++) {
+        final c = (data[source++] as int) & 0xffffffff;
+        if (!processAlpha) {
+          pixels[dest] = c | 0xff000000;
+        } else if (c >>> 24 == 255) {
+          pixels[dest] = c;
+        } else if (c >>> 24 != 0) {
+          pixels[dest] = blend(pixels[dest], c);
+        }
+        dest++;
+      }
+      sourceRow += scan;
     }
   }
 

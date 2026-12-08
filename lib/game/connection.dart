@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -67,6 +68,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
 
   int _gen = 0;
   IOWebSocketChannel? _socket;
+  JpcStreamInflater? _inflater;
   StreamSubscription? _sub;
   bool _stopped = false;
   bool _paused = false;
@@ -74,9 +76,11 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   bool _keyFrameRequested = false;
   int _attempt = 0;
   Timer? _retry;
-  final List<_Frame> _queue = [];
+  final ListQueue<_Frame> _queue = ListQueue();
+  static const _queueByteLimit = 8 * 1024 * 1024;
+  int _queueBytes = 0, _renderEpoch = 0;
   bool _draining = false;
-  int _lastPresentAt = 0;
+  bool _rendering = false;
   final Map<String, Completer<Map<String, dynamic>?>> _pending = {};
   int _reqSeq = 0;
   final _rnd = math.Random.secure();
@@ -116,7 +120,6 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
       if (!c.isCompleted) c.complete(null);
     }
     _pending.clear();
-    _queue.clear();
     _renderer.close();
     image?.dispose();
     image = null;
@@ -125,6 +128,8 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
 
   void pause() {
     _paused = true;
+    _gen++;
+    _retry?.cancel();
     _closeSocket();
   }
 
@@ -151,6 +156,9 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     _socket = null;
     _sub?.cancel();
     _sub = null;
+    _inflater?.close();
+    _inflater = null;
+    _discardFrames();
     _setReady(false);
     try { s?.sink.close(1000, 'Closed'); } catch (_) {}
   }
@@ -174,7 +182,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   String _hash(String key) => _b64url(sha256.convert(utf8.encode(key)).bytes);
 
   void _connect() {
-    if (_stopped) return;
+    if (_stopped || _paused) return;
     final myGen = ++_gen;
     _closeSocket();
     _retry?.cancel();
@@ -230,6 +238,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     Map<String, dynamic> meta;
     final notReady = RegExp('runner.*sẵn sàng|chưa sẵn sàng|đang được khôi phục', caseSensitive: false);
     while (true) {
+      if (_gen != myGen) return;
       final (mc, mj) = await sessionRequest(a, 'GET', '/api/public-session?id=${Uri.encodeQueryComponent(a.sessionId)}');
       if (_gen != myGen) return;
       if (mc < 200 || mc >= 300 || mj == null) {
@@ -331,7 +340,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     _needKeyFrame = true;
     _keyFrameRequested = false;
     firstFrame = false;
-    _queue.clear();
+    _discardFrames();
 
     final IOWebSocketChannel ch;
     try {
@@ -342,12 +351,15 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
       return;
     }
     _socket = ch;
+    _inflater = inflater;
 
     void ended(int? code) {
       inflater.close();
       if (_socket != ch) return;
       _socket = null;
       _sub = null;
+      _inflater = null;
+      _discardFrames();
       _setReady(false);
       if (revoked.isNotEmpty || code == 4001) {
         _status(revoked.isEmpty ? 'Quyền xem màn hình đã bị thu hồi.' : revoked, error: true, isLoading: false);
@@ -438,6 +450,19 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     _send(ws, {'type': 'request-keyframe'});
   }
 
+  void _discardFrames({bool acknowledge = false}) {
+    if (acknowledge) {
+      final now = _now();
+      for (final f in _queue) {
+        _ack(f.ws, now - f.arrivedAt, f.seq);
+      }
+    }
+    _queue.clear();
+    _queueBytes = 0;
+    _renderEpoch++;
+    _dirty = false;
+  }
+
   void _queueFrame(IOWebSocketChannel ws, Uint8List data, int seq) {
     if (_needKeyFrame) {
       if (!jpcIsKeyFrame(data)) {
@@ -448,11 +473,9 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
       _needKeyFrame = false;
       _keyFrameRequested = false;
     }
-    if (_queue.length >= 300) {
-      final now = _now();
-      for (final f in _queue) { _ack(f.ws, now - f.arrivedAt, f.seq); }
-      _queue.clear();
-      _renderer.reset();
+    if (_queue.length >= 300 ||
+        (_queue.isNotEmpty && _queueBytes + data.length > _queueByteLimit)) {
+      _discardFrames(acknowledge: true);
       if (!jpcIsKeyFrame(data)) {
         _needKeyFrame = true;
         _ack(ws, -1, seq);
@@ -461,6 +484,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
       }
     }
     _queue.add(_Frame(ws, data, seq, _now()));
+    _queueBytes += data.length;
     _drain();
   }
 
@@ -469,13 +493,22 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     _draining = true;
     try {
       while (_queue.isNotEmpty && !_stopped) {
-        final item = _queue.removeAt(0);
+        final item = _queue.removeFirst();
+        _queueBytes -= item.data.length;
         if (item.ws != _socket) continue;
-        final later = [for (final f in _queue) if (f.ws == item.ws) f.data];
+        final epoch = _renderEpoch;
+        final later = _queue.map((f) => f.data);
         var skip = later.isNotEmpty && jpcCoveredLater(item.data, later);
         if (!skip && later.isNotEmpty && _now() - item.arrivedAt > jpcLagLimitMs && jpcRedrawnLater(item.data, later)) skip = true;
         try {
+          _rendering = true;
           final r = await _renderer.renderFrame(item.data, skip);
+          _rendering = false;
+          if (_stopped) return;
+          if (item.ws != _socket || epoch != _renderEpoch) {
+            _ack(item.ws, _now() - item.arrivedAt, item.seq);
+            continue;
+          }
           if (r.width != frameW || r.height != frameH) {
             frameW = r.width;
             frameH = r.height;
@@ -483,17 +516,22 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
           }
           if (!r.skipped) {
             _dirty = true;
-            _kickPresent();
           }
+          _kickPresent();
         } catch (_) {
-          _renderer.reset();
-          _needKeyFrame = true;
-          _queue.clear();
-          _requestKeyFrame(item.ws);
+          _rendering = false;
+          if (_stopped) return;
+          if (item.ws == _socket && epoch == _renderEpoch) {
+            _needKeyFrame = true;
+            _keyFrameRequested = false;
+            _discardFrames(acknowledge: true);
+            _requestKeyFrame(item.ws);
+          }
         }
         _ack(item.ws, _now() - item.arrivedAt, item.seq);
       }
     } finally {
+      _rendering = false;
       _draining = false;
     }
   }
@@ -504,16 +542,12 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   bool _presenting = false;
 
   Future<void> _kickPresent() async {
-    if (_presenting) return;
+    if (_presenting || _rendering) return;
     _presenting = true;
     try {
-      while (_dirty && !_stopped) {
+      while (_dirty && !_stopped && !_rendering) {
         _dirty = false;
         await _present();
-        if (!firstFrame && image != null) {
-          firstFrame = true;
-          _notify();
-        }
       }
     } finally {
       _presenting = false;
@@ -521,15 +555,16 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   }
 
   Future<void> _present() async {
+    final epoch = _renderEpoch;
     final img = await _renderer.snapshot();
     if (img == null) return;
-    if (_stopped) {
+    if (_stopped || epoch != _renderEpoch) {
       img.dispose();
       return;
     }
     final old = image;
     image = img;
-    _lastPresentAt = _now();
+    firstFrame = true;
     notifyListeners();
     // ui.Image cũ vẫn có thể đang được vẽ trong khung hiện tại: giải phóng sau.
     if (old != null) Future.delayed(const Duration(milliseconds: 200), old.dispose);

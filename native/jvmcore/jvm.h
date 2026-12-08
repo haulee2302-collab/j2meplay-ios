@@ -18,7 +18,7 @@ struct Method {
   int maxStack, maxLocals; uint8_t *code; int codeLen; ExcEntry *exc; int nexc; NativeFn native;
 };
 typedef struct { const char *name, *desc; uint16_t acc; int slot, wide; } Field;
-typedef struct { uint8_t tag; union { const char *s; int32_t i; int64_t l; double d; float f; struct { uint16_t a, b; } r; } u; void *cache; void *cobj; } Cp;
+typedef struct { uint8_t tag; union { const char *s; int32_t i; int64_t l; double d; float f; struct { uint16_t a, b; } r; } u; void *cache; } Cp;
 struct Class {
   const char *name; Class *super; int ncp; Cp *cp; int nfields, nmethods; Field *fields; Method *methods;
   int nInst; Slot *statics; int initState; int builtin; Class **ifaces; int nifaces;
@@ -57,18 +57,3 @@ void installMidp(void);
 void installMisc(void);
 #define ARRB(o) ((int8_t *)((Arr *)(o))->d)
 #endif
-
-int midpUiPoll(char *buf, int cap);
-void midpUiAction(const char *s);
-int midpNetPoll(uint8_t *buf, int cap);
-void midpNetDone(int id, int status, const uint8_t *hdr, int hlen, const uint8_t *body, int blen);
-extern int g_retry;
-int vmRetry(int ms);
-
-// Socket (sock.inc) – io.c dùng các con trỏ này để đọc/ghi luồng socket
-extern Class *g_sockInCls, *g_sockOutCls;
-extern int (*g_sockWait)(Obj *, int);
-extern int (*g_sockTake)(Obj *, uint8_t *, int, int);
-extern void (*g_sockPut)(Obj *, const uint8_t *, int);
-int midpSockPoll(uint8_t *buf, int cap);
-void midpSockEvent(int id, int kind, const uint8_t *d, int n);
