@@ -20,7 +20,7 @@ jobs:
       - name: Tạo khung iOS nếu chưa có
         run: |
           if [ ! -d ios ]; then
-            flutter create --platforms=ios --org com.j2meplay --project-name j2meplay .
+            flutter create --empty --platforms=ios --org com.j2meplay --project-name j2meplay .
           fi
 
       - name: Sao chép lõi C (native/jvmcore) vào plugin jvmcore
