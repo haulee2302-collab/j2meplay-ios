@@ -20,9 +20,9 @@ class JpcMetal {
   }
 
   Future<({int width, int height, bool presented})> render(
-      Uint8List data, bool skipDraw, bool present) async {
+      Uint8List data, bool discard, bool present) async {
     final r = await _channel.invokeMapMethod<String, dynamic>('render', {
-      'id': id, 'data': data, 'skip': skipDraw, 'present': present,
+      'id': id, 'data': data, 'discard': discard, 'present': present,
     });
     if (r == null) throw StateError('JPC1 Metal render failed');
     return (

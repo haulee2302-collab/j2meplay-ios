@@ -25,7 +25,8 @@ class _Frame {
   final Uint8List data;
   final int seq;
   final int arrivedAt;
-  _Frame(this.ws, this.data, this.seq, this.arrivedAt);
+  final bool discard;
+  _Frame(this.ws, this.data, this.seq, this.arrivedAt, {this.discard = false});
 }
 
 int _now() => DateTime.now().millisecondsSinceEpoch;
@@ -69,7 +70,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   final Api _api = Api.instance;
   JpcRenderer _renderer = JpcRenderer();
   JpcMetal? _metal;
-  bool _metalReady = false, _metalDisabled = false, _metalDirty = false;
+  bool _metalReady = false, _metalDisabled = false;
   final Stopwatch _presentClock = Stopwatch()..start();
   int _lastMetalPresent = -1000;
   static const _profile = bool.fromEnvironment('JPC_PROFILE');
@@ -174,7 +175,6 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     final metal = _metal;
     _metal = null;
     _metalReady = false;
-    _metalDirty = false;
     if (metal != null) unawaited(metal.close());
   }
 
@@ -211,6 +211,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     _inflater?.close();
     _inflater = null;
     _discardFrames();
+    _releaseMetal();
     _setReady(false);
     try { s?.sink.close(1000, 'Closed'); } catch (_) {}
   }
@@ -336,7 +337,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
       await Future.delayed(Duration(milliseconds: pause));
       pause = math.min(2000, pause * 3 ~/ 2);
     }
-    _openSocket(myGen, '${meta['workerSocketUrl']}', '${meta['workerSocketProtocol']}', a);
+    await _openSocket(myGen, '${meta['workerSocketUrl']}', '${meta['workerSocketProtocol']}', a);
   }
 
   String get _webOrigin {
@@ -379,13 +380,28 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   }
 
   // ---------------- websocket ----------------
-  void _openSocket(int myGen, String url, String protocol, Access a) {
+  Future<void> _openSocket(int myGen, String url, String protocol, Access a) async {
     String socketUrl = url;
     try {
       final t = Uri.parse(url), o = Uri.parse(a.origin);
       socketUrl = Uri(scheme: o.scheme == 'https' ? 'wss' : 'ws', host: o.host, port: o.hasPort ? o.port : null, path: t.path, query: t.hasQuery ? t.query : null).toString();
     } catch (_) {}
-    final inflater = JpcStreamInflater();
+    // The native inflater belongs to this WebSocket's continuous deflate stream.
+    JpcMetal? metal;
+    if (!_metalDisabled) {
+      try {
+        metal = await JpcMetal.create();
+      } catch (e) {
+        debugPrint('JPC1 Metal unavailable: $e');
+      }
+      if (_stopped || _paused || myGen != _gen) {
+        if (metal != null) unawaited(metal.close());
+        return;
+      }
+      _metalDisabled = metal == null;
+    }
+    _metal = metal;
+    final inflater = metal == null ? JpcStreamInflater() : null;
     var seq = 0;
     var helloSeen = false;
     var revoked = '';
@@ -398,6 +414,8 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     try {
       ch = IOWebSocketChannel.connect(Uri.parse(socketUrl), protocols: [protocol, 'jarplay-key.${a.viewKey}'], headers: {'Origin': _webOrigin});
     } catch (e) {
+      _releaseMetal();
+      inflater?.close();
       _status('Không mở được websocket', isLoading: false);
       _scheduleReconnect();
       return;
@@ -406,12 +424,13 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     _inflater = inflater;
 
     void ended(int? code) {
-      inflater.close();
+      inflater?.close();
       if (_socket != ch) return;
       _socket = null;
       _sub = null;
       _inflater = null;
       _discardFrames();
+      _releaseMetal();
       _setReady(false);
       if (revoked.isNotEmpty || code == 4001) {
         _status(revoked.isEmpty ? 'Quyền xem màn hình đã bị thu hồi.' : revoked, error: true, isLoading: false);
@@ -477,7 +496,8 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
         final start = _profileClock?.elapsedMicroseconds ?? 0;
         Uint8List frame;
         try {
-          frame = inflater.inflate(msg is Uint8List ? msg : Uint8List.fromList(msg));
+          final wire = msg is Uint8List ? msg : Uint8List.fromList(msg);
+          frame = inflater?.inflate(wire) ?? wire;
         } catch (_) {
           _closeSocket();
           _scheduleReconnect(300);
@@ -518,30 +538,43 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     _queueBytes = 0;
     _renderEpoch++;
     _dirty = false;
-    _metalDirty = false;
   }
 
   void _queueFrame(IOWebSocketChannel ws, Uint8List data, int seq) {
+    final native = _metal != null;
+    final key = jpcIsKeyFrame(data);
+    var discard = false;
     if (_needKeyFrame) {
-      if (!jpcIsKeyFrame(data)) {
-        _ack(ws, -1, seq);
+      if (!key) {
         _requestKeyFrame(ws);
-        return;
+        if (!native) {
+          _ack(ws, -1, seq);
+          return;
+        }
+        // Even pre-keyframe packets must advance the native deflate dictionary.
+        discard = true;
+      } else {
+        _needKeyFrame = false;
+        _keyFrameRequested = false;
       }
-      _needKeyFrame = false;
-      _keyFrameRequested = false;
     }
     if (_queue.length >= 300 ||
         (_queue.isNotEmpty && _queueBytes + data.length > _queueByteLimit)) {
+      if (native) {
+        // Compressed packets cannot be dropped without losing the dictionary.
+        _closeSocket();
+        _scheduleReconnect(300);
+        return;
+      }
       _discardFrames(acknowledge: true);
-      if (!jpcIsKeyFrame(data)) {
+      if (!key) {
         _needKeyFrame = true;
         _ack(ws, -1, seq);
         _requestKeyFrame(ws);
         return;
       }
     }
-    _queue.add(_Frame(ws, data, seq, _now()));
+    _queue.add(_Frame(ws, data, seq, _now(), discard: discard));
     _queueBytes += data.length;
     if (_profile) {
       _queuePeak = math.max(_queuePeak, _queue.length);
@@ -559,44 +592,24 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
         _queueBytes -= item.data.length;
         if (item.ws != _socket) continue;
         final epoch = _renderEpoch;
-        final later = _queue.map((f) => f.data);
-        var skip = later.isNotEmpty && jpcCoveredLater(item.data, later);
-        if (!skip && later.isNotEmpty && _now() - item.arrivedAt > jpcLagLimitMs && jpcRedrawnLater(item.data, later)) skip = true;
+        final metal = _metal;
+        var skip = false;
+        if (metal == null) {
+          final later = _queue.map((f) => f.data);
+          skip = later.isNotEmpty && jpcCoveredLater(item.data, later);
+          if (!skip && later.isNotEmpty && _now() - item.arrivedAt > jpcLagLimitMs && jpcRedrawnLater(item.data, later)) skip = true;
+        }
         try {
           _rendering = true;
-          if (!_metalDisabled && _metal == null) {
-            try {
-              final metal = await JpcMetal.create();
-              if (_stopped || item.ws != _socket || epoch != _renderEpoch) {
-                if (metal != null) unawaited(metal.close());
-                _rendering = false;
-                continue;
-              }
-              _metal = metal;
-              _metalDisabled = metal == null;
-            } catch (e) {
-              if (!_stopped && item.ws == _socket && epoch == _renderEpoch) {
-                _metalDisabled = true;
-              }
-              debugPrint('JPC1 Metal unavailable: $e');
-            }
-          }
-          if (_stopped || item.ws != _socket || epoch != _renderEpoch) {
-            _rendering = false;
-            continue;
-          }
-          final metal = _metal;
           final FrameResult r;
           var nativePresented = false;
           final renderStart = _profileClock?.elapsedMicroseconds ?? 0;
           if (metal != null) {
-            final draw = !skip || jpcIsKeyFrame(item.data);
-            _metalDirty = _metalDirty || draw;
-            final present = _metalDirty && (!_metalReady || _queue.isEmpty ||
-                _presentClock.elapsedMilliseconds - _lastMetalPresent >= 33);
-            final native = await metal.render(item.data, skip, present);
+            final present = !_metalReady || _queue.isEmpty ||
+                _presentClock.elapsedMilliseconds - _lastMetalPresent >= 33;
+            final native = await metal.render(item.data, item.discard, present);
             nativePresented = native.presented;
-            r = FrameResult(native.width, native.height, jpcIsKeyFrame(item.data), !draw);
+            r = FrameResult(native.width, native.height, jpcIsKeyFrame(item.data), item.discard);
           } else {
             r = await _renderer.renderFrame(item.data, skip);
           }
@@ -610,6 +623,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
           if (item.ws != _socket || epoch != _renderEpoch) {
             continue;
           }
+          if (item.discard) continue;
           var changed = false;
           if (r.width != frameW || r.height != frameH) {
             frameW = r.width;
@@ -619,7 +633,6 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
           if (metal != null) {
             if (nativePresented) {
               if (_profile) _presented++;
-              _metalDirty = false;
               _lastMetalPresent = _presentClock.elapsedMilliseconds;
               changed = changed || !_metalReady || !firstFrame;
               _metalReady = true;
@@ -637,9 +650,11 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
             if (_metal != null) {
               debugPrint('JPC1 Metal fallback: $e');
               _metalDisabled = true;
-              _releaseMetal();
               firstFrame = false;
-              _notify();
+              // A new socket starts a new deflate dictionary for the Dart fallback.
+              _closeSocket();
+              _scheduleReconnect(300);
+              continue;
             }
             _needKeyFrame = true;
             _keyFrameRequested = false;

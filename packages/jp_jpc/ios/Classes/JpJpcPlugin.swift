@@ -68,12 +68,12 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                 result(FlutterError(code: "JPC_CLOSED", message: "Viewer closed", details: nil))
                 return
             }
-            let skip = a["skip"] as? Bool ?? false
+            let discard = a["discard"] as? Bool ?? false
             let present = a["present"] as? Bool ?? true
             session.worker.async {
                 do {
                     let frame = try autoreleasepool {
-                        try session.render(data.data, skip: skip, present: present)
+                        try session.render(data.data, discard: discard, present: present)
                     }
                     DispatchQueue.main.async {
                         guard self.sessions[id] === session else {
@@ -186,15 +186,16 @@ private func validateSize(_ w: Int, _ h: Int) throws {
 }
 
 private struct Reader {
-    let data: Data
+    let bytes: UnsafePointer<UInt8>
+    let count: Int
     var offset = 0
     mutating func take(_ n: Int) throws -> Int {
-        guard n >= 0, n <= data.count - offset else { throw JpcError.invalid("Truncated JPC1") }
+        guard n >= 0, n <= count - offset else { throw JpcError.invalid("Truncated JPC1") }
         let start = offset
         offset += n
         return start
     }
-    func u8(_ p: Int) -> Int { Int(data[p]) }
+    func u8(_ p: Int) -> Int { Int(bytes[p]) }
     func u16(_ p: Int) -> Int { (u8(p) << 8) | u8(p + 1) }
     func i16(_ p: Int) -> Int { Int(Int16(bitPattern: UInt16(u16(p)))) }
     func u32(_ p: Int) -> UInt32 { (UInt32(u16(p)) << 16) | UInt32(u16(p + 2)) }
@@ -217,6 +218,8 @@ private final class MetalSession {
     let worker = DispatchQueue(label: "jp.jpc.render", qos: .userInitiated)
     let context: MetalContext
     let queue: MTLCommandQueue
+    private let decoder = JpcStreamDecoder()
+    private var frameDirty = false
     private var cache: CVMetalTextureCache?
     private var pixelPool: CVPixelBufferPool?
     private var screen: MTLTexture?
@@ -359,16 +362,31 @@ private final class MetalSession {
         return sprite
     }
 
-    func render(_ data: Data, skip: Bool, present: Bool) throws -> (width: Int, height: Int, pixel: CVPixelBuffer?) {
-        var input = Reader(data: data)
+    func render(_ wire: Data, discard: Bool, present: Bool) throws -> (width: Int, height: Int, pixel: CVPixelBuffer?) {
+        guard let data = decoder.decode(wire) else {
+            throw JpcError.invalid("JPC1 deflate stream")
+        }
+        return try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress else {
+                throw JpcError.invalid("Empty JPC1 frame")
+            }
+            return try renderDecoded(data, bytes: bytes, discard: discard, present: present)
+        }
+    }
+
+    private func renderDecoded(_ data: Data, bytes: UnsafePointer<UInt8>, discard: Bool,
+                               present: Bool) throws -> (width: Int, height: Int, pixel: CVPixelBuffer?) {
+        var input = Reader(bytes: bytes, count: data.count)
         _ = try input.take(10)
         let version = input.u8(4), flags = input.u8(5)
         guard input.u32(0) == 0x4a504331, (version == 3 || version == 4), flags & 6 == 0 else {
             throw JpcError.invalid("JPC1 header")
         }
         if version == 4 { _ = try input.take(16) }
-        let key = flags & 1 != 0, draw = !skip || key
+        let key = flags & 1 != 0
         let w = input.u16(6), h = input.u16(8)
+        // Before the first keyframe, only advance the inflater.
+        if discard { return (w, h, nil) }
         let (target, clear) = try self.target(w, h)
         guard let command = queue.makeCommandBuffer() else { throw JpcError.invalid("Metal command buffer unavailable") }
         let batch = DrawBatch(context: context, command: command, target: target, clear: clear)
@@ -407,51 +425,45 @@ private final class MetalSession {
                 try batch.copy(patch, x: 0, y: 0, width: pw, height: ph, to: resource, dx: x, dy: y)
             case 10, 11, 12:
                 let p = try input.take(8)
-                if draw {
-                    let a = input.i16(p), b = input.i16(p + 2), c = input.i16(p + 4), d = input.i16(p + 6)
-                    if op == 10 { try batch.fill(a, b, c, d) }
-                    else if op == 11 { try batch.line(a, b, c, d) }
-                    else { try batch.rect(a, b, c, d) }
-                }
+                let a = input.i16(p), b = input.i16(p + 2), c = input.i16(p + 4), d = input.i16(p + 6)
+                if op == 10 { try batch.fill(a, b, c, d) }
+                else if op == 11 { try batch.line(a, b, c, d) }
+                else { try batch.rect(a, b, c, d) }
             case 13:
                 let p = try input.take(17)
-                if draw {
-                    guard let resource = resources[input.i32(p)] else { throw JpcError.invalid("Missing image") }
-                    try batch.image(resource, sx: input.i16(p + 4), sy: input.i16(p + 6),
-                                    width: input.i16(p + 8), height: input.i16(p + 10), transform: input.u8(p + 12),
-                                    dx: input.i16(p + 13), dy: input.i16(p + 15))
-                }
+                guard let resource = resources[input.i32(p)] else { throw JpcError.invalid("Missing image") }
+                try batch.image(resource, sx: input.i16(p + 4), sy: input.i16(p + 6),
+                                width: input.i16(p + 8), height: input.i16(p + 10), transform: input.u8(p + 12),
+                                dx: input.i16(p + 13), dy: input.i16(p + 15))
             case 14:
                 let p = try input.take(12)
                 let rw = input.i16(p + 4), rh = input.i16(p + 6), n = input.i32(p + 8)
                 let start = try input.take(n)
-                if draw {
-                    guard rw > 0, rh > 0, n == rw * rh * 4 else { throw JpcError.invalid("RGB size mismatch") }
-                    if !batch.clip.empty {
-                        let resource = try context.uploaded(data, offset: start, width: rw, height: rh)
-                        try batch.image(resource, sx: 0, sy: 0, width: rw, height: rh, transform: 0,
-                                        dx: input.i16(p), dy: input.i16(p + 2))
-                    }
+                guard rw > 0, rh > 0, n == rw * rh * 4 else { throw JpcError.invalid("RGB size mismatch") }
+                if !batch.clip.empty {
+                    let resource = try context.uploaded(data, offset: start, width: rw, height: rh)
+                    try batch.image(resource, sx: 0, sy: 0, width: rw, height: rh, transform: 0,
+                                    dx: input.i16(p), dy: input.i16(p + 2))
                 }
             case 15:
                 let p = try input.take(12)
-                if draw { try copyArea(batch, input.i16(p), input.i16(p + 2), input.i16(p + 4), input.i16(p + 6),
-                                       input.i16(p + 8), input.i16(p + 10)) }
+                try copyArea(batch, input.i16(p), input.i16(p + 2), input.i16(p + 4), input.i16(p + 6),
+                                       input.i16(p + 8), input.i16(p + 10))
             case 16:
                 let p = try input.take(12)
-                if draw { try batch.triangle(input.i16(p), input.i16(p + 2), input.i16(p + 4),
-                                             input.i16(p + 6), input.i16(p + 8), input.i16(p + 10)) }
+                try batch.triangle(input.i16(p), input.i16(p + 2), input.i16(p + 4),
+                                             input.i16(p + 6), input.i16(p + 8), input.i16(p + 10))
             case 17:
                 let p = try input.take(17)
-                if draw { try batch.arc(input.i16(p), input.i16(p + 2), input.i16(p + 4), input.i16(p + 6),
-                                        input.i32(p + 8), input.i32(p + 12), input.u8(p + 16) != 0) }
+                try batch.arc(input.i16(p), input.i16(p + 2), input.i16(p + 4), input.i16(p + 6),
+                                        input.i32(p + 8), input.i32(p + 12), input.u8(p + 16) != 0)
             case 18:
                 let p = try input.take(13)
-                if draw { try batch.roundRect(input.i16(p), input.i16(p + 2), input.i16(p + 4), input.i16(p + 6),
-                                              input.i16(p + 8), input.i16(p + 10), input.u8(p + 12) != 0) }
+                try batch.roundRect(input.i16(p), input.i16(p + 2), input.i16(p + 4), input.i16(p + 6),
+                                              input.i16(p + 8), input.i16(p + 10), input.u8(p + 12) != 0)
             case 19:
                 let p = try input.take(11), n = input.i32(p + 7), start = try input.take(n)
-                if draw && n > 0 && !batch.clip.empty {
+                if n > 0 && !batch.clip.empty {
                     let text = String(decoding: data[start..<(start + n)], as: UTF8.self)
                     let style = input.u8(p + 5)
                     let sp = try sprite(text, input.u8(p + 4), style, max(1, input.u8(p + 6)))
@@ -465,7 +477,9 @@ private final class MetalSession {
             }
         }
         try batch.finish()
-        let output = present ? try copyToPixel(batch) : nil
+        frameDirty = frameDirty || batch.hasScreenWrites
+        let output = present && frameDirty ? try copyToPixel(batch) : nil
+        if !batch.hasCommands { return (w, h, nil) }
         command.commit()
         command.waitUntilCompleted()
         // Giữ CVMetalTexture đến khi GPU kết thúc blit.
@@ -473,6 +487,7 @@ private final class MetalSession {
         guard command.status == .completed else {
             throw command.error ?? JpcError.invalid("Metal command failed")
         }
+        if output != nil { frameDirty = false }
         return (w, h, output?.0)
     }
 }
@@ -489,6 +504,8 @@ private final class DrawBatch {
     var clip: Clip
     var stroke = 0
     private var clear: Bool
+    private(set) var hasScreenWrites = false
+    private(set) var hasCommands = false
     private var encoder: MTLRenderCommandEncoder?
     private var pending: [SIMD4<Float>] = []
     private var pendingTexture: MTLTexture?
@@ -518,6 +535,8 @@ private final class DrawBatch {
         e.setRenderPipelineState(context.pipeline)
         e.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(w), height: Double(h), znear: 0, zfar: 1))
         encoder = e
+        hasScreenWrites = true
+        hasCommands = true
         clear = false
         return e
     }
@@ -567,6 +586,7 @@ private final class DrawBatch {
                   to: to, destinationSlice: 0, destinationLevel: 0,
                   destinationOrigin: MTLOrigin(x: dx, y: dy, z: 0))
         blit.endEncoding()
+        hasCommands = true
     }
 
     private func vertex(_ x: Int, _ y: Int, _ u: Float, _ v: Float) -> SIMD4<Float> {
@@ -582,7 +602,12 @@ private final class DrawBatch {
             pendingClip = clip
             pendingTint = tint
         }
-        pending.append(contentsOf: [a, b, c, c, b, d])
+        pending.append(a)
+        pending.append(b)
+        pending.append(c)
+        pending.append(c)
+        pending.append(b)
+        pending.append(d)
     }
 
     func image(_ texture: MTLTexture, sx: Int, sy: Int, width: Int, height: Int,

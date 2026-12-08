@@ -6,7 +6,9 @@ Pod::Spec.new do |s|
   s.license = { :type => 'MIT' }
   s.author = { 'J2ME Play' => 'noreply@example.com' }
   s.source = { :path => '.' }
-  s.source_files = 'Classes/**/*.swift'
+  s.source_files = 'Classes/**/*.{swift,h,m}'
+  s.public_header_files = 'Classes/**/*.h'
+  s.libraries = 'z'
   s.dependency 'Flutter'
   s.frameworks = 'Metal', 'CoreVideo', 'CoreText', 'CoreGraphics', 'UIKit'
   s.platform = :ios, '12.0'

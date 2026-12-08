@@ -54,6 +54,11 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string $REV" $P || true
           fi
 
+      - name: Kiểm tra giải nén JPC1 native
+        run: |
+          xcrun clang -fobjc-arc -framework Foundation -lz tool/jpc_stream_check.m packages/jp_jpc/ios/Classes/JpcStreamDecoder.m -o "$RUNNER_TEMP/jpc_stream_check"
+          "$RUNNER_TEMP/jpc_stream_check"
+
       - name: Phân tích Dart
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
