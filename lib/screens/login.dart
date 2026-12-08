@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../icons.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:jp_pip/jp_pip.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import '../api.dart';
@@ -8,7 +9,7 @@ import '../theme.dart';
 import '../widgets.dart';
 
 const _googleIosClientId = String.fromEnvironment('GOOGLE_IOS_CLIENT_ID');
-const appVersion = '1.0.0';
+final _appVersion = JpPip.appVersion();
 
 /// Khung chung đăng nhập / đăng ký: phần tím gọn (logo) + thẻ trắng nổi lên.
 class AuthScaffold extends StatelessWidget {
@@ -55,7 +56,14 @@ class AuthScaffold extends StatelessWidget {
           ),
           Transform.translate(offset: const Offset(0, -16), child: Column(children: [
             footer,
-            Padding(padding: const EdgeInsets.only(top: 4, bottom: 16), child: Text('v$appVersion - $host', style: TextStyle(color: Jp.muted.withOpacity(0.8), fontSize: 12))),
+            Padding(padding: const EdgeInsets.only(top: 4, bottom: 16), child: FutureBuilder<String?>(
+              future: _appVersion,
+              builder: (context, snapshot) {
+                final version = snapshot.data;
+                return Text(version == null || version.isEmpty ? host : 'v$version - $host',
+                    style: TextStyle(color: Jp.muted.withOpacity(0.8), fontSize: 12));
+              },
+            )),
           ])),
         ]),
       ),

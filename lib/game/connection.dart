@@ -12,6 +12,7 @@ import 'package:web_socket_channel/io.dart';
 
 import '../api.dart';
 import 'jpc.dart';
+import 'metal.dart';
 
 /// Thông tin truy cập máy chủ J2ME của phiên (dùng cho chọn / tải JAR).
 class Access {
@@ -60,11 +61,36 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   bool firstFrame = false;
   int frameW = 0, frameH = 0;
   Map<String, dynamic>? runtime;
-  ui.Image? image;
+  final frameImage = ValueNotifier<ui.Image?>(null);
+  int? get textureId => _metalReady ? _metal?.id : null;
+  bool get hasFrame => textureId != null || frameImage.value != null;
   Access? access;
 
   final Api _api = Api.instance;
-  final JpcRenderer _renderer = JpcRenderer();
+  JpcRenderer _renderer = JpcRenderer();
+  JpcMetal? _metal;
+  bool _metalReady = false, _metalDisabled = false, _metalDirty = false;
+  final Stopwatch _presentClock = Stopwatch()..start();
+  int _lastMetalPresent = -1000;
+  static const _profile = bool.fromEnvironment('JPC_PROFILE');
+  final Stopwatch? _profileClock = _profile ? (Stopwatch()..start()) : null;
+  int _received = 0, _rendered = 0, _presented = 0, _skipped = 0;
+  int _inflateUs = 0, _renderUs = 0, _queuePeak = 0, _bytesPeak = 0, _notifications = 0;
+
+  void _reportProfile() {
+    final clock = _profileClock;
+    if (clock == null || clock.elapsedMilliseconds < 5000) return;
+    final seconds = clock.elapsedMicroseconds / 1000000;
+    String fps(int count) => (count / seconds).toStringAsFixed(1);
+    String ms(int us, int count) => (count == 0 ? 0.0 : us / count / 1000).toStringAsFixed(2);
+    debugPrint('JPC1 viewer=$hashCode backend=${_metal != null ? 'metal' : 'dart'} '
+        'receive=${fps(_received)} render=${fps(_rendered)} present=${fps(_presented)} fps '
+        'inflate=${ms(_inflateUs, _received)}ms render=${ms(_renderUs, _rendered)}ms '
+        'skipped=$_skipped queuePeak=$_queuePeak bytesPeak=$_bytesPeak notifications=$_notifications');
+    clock.reset();
+    _received = _rendered = _presented = _skipped = 0;
+    _inflateUs = _renderUs = _queuePeak = _bytesPeak = _notifications = 0;
+  }
 
   int _gen = 0;
   IOWebSocketChannel? _socket;
@@ -86,7 +112,10 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   final _rnd = math.Random.secure();
 
   void _notify() {
-    if (!_stopped) notifyListeners();
+    if (!_stopped) {
+      if (_profile) _notifications++;
+      notifyListeners();
+    }
   }
 
   void _status(String text, {bool error = false, bool? isLoading}) {
@@ -121,16 +150,39 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     }
     _pending.clear();
     _renderer.close();
-    image?.dispose();
-    image = null;
+    _releaseMetal();
+    frameImage.value?.dispose();
+    frameImage.dispose();
     super.dispose();
   }
 
   void pause() {
+    if (_stopped || _paused) return;
     _paused = true;
     _gen++;
     _retry?.cancel();
     _closeSocket();
+    _releaseMetal();
+    _renderer.close();
+    _renderer = JpcRenderer();
+    _replaceImage(null);
+    firstFrame = false;
+    _notify();
+  }
+
+  void _releaseMetal() {
+    final metal = _metal;
+    _metal = null;
+    _metalReady = false;
+    _metalDirty = false;
+    if (metal != null) unawaited(metal.close());
+  }
+
+  void _replaceImage(ui.Image? next) {
+    final old = frameImage.value;
+    frameImage.value = next;
+    // RawImage giữ clone riêng trong RenderImage; không cần timer giữ ảnh cũ.
+    old?.dispose();
   }
 
   void resume() {
@@ -422,6 +474,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
       }
       if (msg is List<int>) {
         final frameSeq = ++seq;
+        final start = _profileClock?.elapsedMicroseconds ?? 0;
         Uint8List frame;
         try {
           frame = inflater.inflate(msg is Uint8List ? msg : Uint8List.fromList(msg));
@@ -429,6 +482,10 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
           _closeSocket();
           _scheduleReconnect(300);
           return;
+        }
+        if (_profile) {
+          _received++;
+          _inflateUs += _profileClock!.elapsedMicroseconds - start;
         }
         _queueFrame(ch, frame, frameSeq);
       }
@@ -461,6 +518,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     _queueBytes = 0;
     _renderEpoch++;
     _dirty = false;
+    _metalDirty = false;
   }
 
   void _queueFrame(IOWebSocketChannel ws, Uint8List data, int seq) {
@@ -485,6 +543,10 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
     }
     _queue.add(_Frame(ws, data, seq, _now()));
     _queueBytes += data.length;
+    if (_profile) {
+      _queuePeak = math.max(_queuePeak, _queue.length);
+      _bytesPeak = math.max(_bytesPeak, _queueBytes);
+    }
     _drain();
   }
 
@@ -502,33 +564,93 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
         if (!skip && later.isNotEmpty && _now() - item.arrivedAt > jpcLagLimitMs && jpcRedrawnLater(item.data, later)) skip = true;
         try {
           _rendering = true;
-          final r = await _renderer.renderFrame(item.data, skip);
+          if (!_metalDisabled && _metal == null) {
+            try {
+              final metal = await JpcMetal.create();
+              if (_stopped || item.ws != _socket || epoch != _renderEpoch) {
+                if (metal != null) unawaited(metal.close());
+                _rendering = false;
+                continue;
+              }
+              _metal = metal;
+              _metalDisabled = metal == null;
+            } catch (e) {
+              if (!_stopped && item.ws == _socket && epoch == _renderEpoch) {
+                _metalDisabled = true;
+              }
+              debugPrint('JPC1 Metal unavailable: $e');
+            }
+          }
+          if (_stopped || item.ws != _socket || epoch != _renderEpoch) {
+            _rendering = false;
+            continue;
+          }
+          final metal = _metal;
+          final FrameResult r;
+          var nativePresented = false;
+          final renderStart = _profileClock?.elapsedMicroseconds ?? 0;
+          if (metal != null) {
+            final draw = !skip || jpcIsKeyFrame(item.data);
+            _metalDirty = _metalDirty || draw;
+            final present = _metalDirty && (!_metalReady || _queue.isEmpty ||
+                _presentClock.elapsedMilliseconds - _lastMetalPresent >= 33);
+            final native = await metal.render(item.data, skip, present);
+            nativePresented = native.presented;
+            r = FrameResult(native.width, native.height, jpcIsKeyFrame(item.data), !draw);
+          } else {
+            r = await _renderer.renderFrame(item.data, skip);
+          }
+          if (_profile) {
+            _rendered++;
+            if (r.skipped) _skipped++;
+            _renderUs += _profileClock!.elapsedMicroseconds - renderStart;
+          }
           _rendering = false;
           if (_stopped) return;
           if (item.ws != _socket || epoch != _renderEpoch) {
-            _ack(item.ws, _now() - item.arrivedAt, item.seq);
             continue;
           }
+          var changed = false;
           if (r.width != frameW || r.height != frameH) {
             frameW = r.width;
             frameH = r.height;
-            _notify();
+            changed = true;
           }
-          if (!r.skipped) {
-            _dirty = true;
+          if (metal != null) {
+            if (nativePresented) {
+              if (_profile) _presented++;
+              _metalDirty = false;
+              _lastMetalPresent = _presentClock.elapsedMilliseconds;
+              changed = changed || !_metalReady || !firstFrame;
+              _metalReady = true;
+              firstFrame = true;
+            }
+          } else {
+            if (!r.skipped) _dirty = true;
+            _kickPresent();
           }
-          _kickPresent();
-        } catch (_) {
+          if (changed) _notify();
+        } catch (e) {
           _rendering = false;
           if (_stopped) return;
           if (item.ws == _socket && epoch == _renderEpoch) {
+            if (_metal != null) {
+              debugPrint('JPC1 Metal fallback: $e');
+              _metalDisabled = true;
+              _releaseMetal();
+              firstFrame = false;
+              _notify();
+            }
             _needKeyFrame = true;
             _keyFrameRequested = false;
             _discardFrames(acknowledge: true);
             _requestKeyFrame(item.ws);
           }
+        } finally {
+          _rendering = false;
+          _ack(item.ws, _now() - item.arrivedAt, item.seq);
+          if (_profile) _reportProfile();
         }
-        _ack(item.ws, _now() - item.arrivedAt, item.seq);
       }
     } finally {
       _rendering = false;
@@ -562,12 +684,11 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
       img.dispose();
       return;
     }
-    final old = image;
-    image = img;
+    final changed = !firstFrame || !hasFrame;
+    _replaceImage(img);
+    if (_profile) _presented++;
     firstFrame = true;
-    notifyListeners();
-    // ui.Image cũ vẫn có thể đang được vẽ trong khung hiện tại: giải phóng sau.
-    if (old != null) Future.delayed(const Duration(milliseconds: 200), old.dispose);
+    if (changed) _notify();
   }
 
   // ---------------- thao tác ----------------

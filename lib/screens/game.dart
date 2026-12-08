@@ -9,6 +9,7 @@ import '../icons.dart';
 
 import '../api.dart';
 import '../game/connection.dart';
+import '../game/frame_view.dart';
 import '../game/keypad.dart';
 import '../game/midp.dart';
 import '../theme.dart';
@@ -71,11 +72,19 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   Timer? _tick;
   String? toastMsg;
   Timer? _toastT;
+  final _keyboardFocus = FocusNode();
+  static const _keyboardBuffer = TextEditingValue(
+    text: ' ',
+    selection: TextSelection.collapsed(offset: 1),
+  );
+  final _keyboardInput = TextEditingController.fromValue(_keyboardBuffer);
+  bool _keyboardComposing = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _keyboardInput.addListener(_onKeyboardInput);
     conn = GameConnection(widget.rental.id)..addListener(_onConn);
     conn.start();
     _tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); });
@@ -97,6 +106,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _tick?.cancel();
     _toastT?.cancel();
+    _keyboardInput.dispose();
+    _keyboardFocus.dispose();
     conn.removeListener(_onConn);
     conn.dispose();
     super.dispose();
@@ -109,7 +120,45 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   }
 
   void _onConn() {
+    if ((!conn.ready || runtimeNativeKind(conn.runtime) != null || conn.jarBlocked) &&
+        _keyboardFocus.hasFocus) {
+      _keyboardFocus.unfocus();
+    }
     if (mounted) setState(() {});
+  }
+
+  void _openIosKeyboard() {
+    if (!conn.ready || runtimeNativeKind(conn.runtime) != null || conn.jarBlocked) {
+      _toast('Hãy mở ô nhập trong game khi phiên đã kết nối');
+      return;
+    }
+    _keyboardComposing = false;
+    _keyboardInput.value = _keyboardBuffer;
+    _keyboardFocus.requestFocus();
+  }
+
+  void _onKeyboardInput() {
+    final value = _keyboardInput.value;
+    if (value.composing.isValid && !value.composing.isCollapsed) {
+      _keyboardComposing = true;
+      return;
+    }
+    if (value == _keyboardBuffer) {
+      _keyboardComposing = false;
+      return;
+    }
+    if (_keyboardFocus.hasFocus && conn.ready &&
+        runtimeNativeKind(conn.runtime) == null && !conn.jarBlocked) {
+      final typed = value.text.startsWith(' ') ? value.text.substring(1) : value.text;
+      if (typed.isNotEmpty) {
+        conn.sendInputNow({'type': 'text', 'text': typed});
+      } else if (value.text.isEmpty && !_keyboardComposing) {
+        conn.key('BACKSPACE', 'down');
+        conn.key('BACKSPACE', 'up');
+      }
+    }
+    _keyboardComposing = false;
+    _keyboardInput.value = _keyboardBuffer;
   }
 
   void _toast(String msg) {
@@ -186,6 +235,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     final h = conn.frameH > 0 ? conn.frameH : (r.screenHeight > 0 ? r.screenHeight : 400);
     final rt = conn.runtime;
     final native = runtimeNativeKind(rt) != null;
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     final live = conn.ready && conn.firstFrame && !conn.statusError;
     final (dot, label) = conn.statusError
         ? (Jp.danger, conn.statusText.isEmpty ? 'Lỗi kết nối' : conn.statusText)
@@ -234,14 +284,14 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                         child: Container(
                           color: Jp.surface,
                           child: Stack(fit: StackFit.expand, children: [
-                            if (conn.image != null)
+                            if (conn.hasFrame)
                               Listener(
                                 behavior: HitTestBehavior.opaque,
                                 onPointerDown: (e) => _touch('down', e.localPosition, size),
                                 onPointerMove: (e) => _touch('move', e.localPosition, size),
                                 onPointerUp: (e) => _touch('up', e.localPosition, size),
                                 onPointerCancel: (e) => _touch('up', e.localPosition, size),
-                                child: RawImage(image: conn.image, fit: BoxFit.fill, filterQuality: Jp.fq),
+                                child: GameFrameView(connection: conn),
                               ),
                             if (!conn.firstFrame && rt == null)
                               Container(
@@ -281,21 +331,22 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
               if (tools) ...[
                 Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => setState(() => tools = false))),
                 Positioned(
-                  right: 2, bottom: 2, width: 220,
-                  child: Container(
+                  right: 2, bottom: 2, top: 2, width: 220,
+                  child: Align(alignment: Alignment.bottomRight, child: Container(
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(color: Jp.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: Jp.line), boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 10, offset: Offset(0, 3))]),
-                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    child: SingleChildScrollView(child: Column(mainAxisSize: MainAxisSize.min, children: [
                       _toolItem('Cửa sổ nổi', JpIcons.toolExpand, () { Floating.open(rental); Navigator.pop(context); }),
                       _toolItem('Tải lại màn hình', JpIcons.refresh, () => conn.reload()),
                       _toolItem('Khởi động lại', JpIcons.restart2, () => _action('restart')),
+                      _toolItem('Bàn phím iOS', JpIcons.toolKeyboard, _openIosKeyboard),
                       _toolItem('Proxy', JpIcons.globe, () => _action('proxy')),
                       _toolItem('Đổi kích thước', JpIcons.screen, () => _action('screen-size')),
                       _toolItem('Gia hạn', JpIcons.clock, _extend),
                       _toolItem(rental.autoRenew ? 'Tắt gia hạn tự động' : 'Bật gia hạn tự động', rental.autoRenew ? JpIcons.toggleOn : JpIcons.toggleOff, _autoRenew),
                       _toolItem('Tắt J2ME', JpIcons.power, () => _action('power-off'), danger: true),
-                    ]),
-                  ),
+                    ])),
+                  )),
                 ),
               ],
               if (toastMsg != null)
@@ -309,6 +360,26 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                 ),
             ]),
           ),
+        ),
+        SizedBox(
+          height: 1,
+          width: 1,
+          child: IgnorePointer(child: ExcludeSemantics(child: Opacity(
+            opacity: 0,
+            child: TextField(
+              controller: _keyboardInput,
+              focusNode: _keyboardFocus,
+              decoration: null,
+              keyboardType: TextInputType.text,
+              textInputAction: TextInputAction.done,
+              autocorrect: false,
+              enableSuggestions: false,
+              smartDashesType: SmartDashesType.disabled,
+              smartQuotesType: SmartQuotesType.disabled,
+              onTapOutside: (_) {},
+              onSubmitted: (_) => _keyboardFocus.unfocus(),
+            ),
+          ))),
         ),
         // Thanh chức năng: Đổi JAR · Bàn phím · ⋮
         Container(
@@ -335,7 +406,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
           ]),
         ),
         // Bàn phím ảo; ẩn khi game đang mở form
-        if (showPad) ...[
+        if (showPad && !keyboardVisible) ...[
           Divider(height: 1, color: _panelLine),
           Container(color: _panelBg, child: Keypad(conn)),
         ],

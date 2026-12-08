@@ -6,6 +6,14 @@ import 'package:flutter/services.dart';
 class JpPip {
   static const MethodChannel _ch = MethodChannel('jp_pip');
 
+  static Future<String?> appVersion() async {
+    try {
+      return await _ch.invokeMethod<String>('appVersion');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<bool> supported() async {
     try {
       return (await _ch.invokeMethod<bool>('supported')) ?? false;

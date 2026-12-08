@@ -6,6 +6,7 @@ import '../icons.dart';
 
 import '../api.dart';
 import '../game/connection.dart';
+import '../game/frame_view.dart';
 import '../game/keypad.dart';
 import '../game/midp.dart';
 import '../theme.dart';
@@ -78,7 +79,7 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
 
   // Chỉ dựng lại cả trang khi trạng thái đổi; khung hình mới chỉ vẽ lại đúng ô đó (AnimatedBuilder) để không giật.
   final Map<GameConnection, String> _sig = {};
-  String _sigOf(GameConnection c) => '${c.firstFrame}|${c.statusError}|${c.statusText}|${c.noGame}|${c.jarBlocked}|${c.frameW}x${c.frameH}|${identityHashCode(c.runtime)}|${c.image == null}';
+  String _sigOf(GameConnection c) => '${c.firstFrame}|${c.statusError}|${c.statusText}|${c.noGame}|${c.jarBlocked}|${c.frameW}x${c.frameH}|${identityHashCode(c.runtime)}|${c.hasFrame}|${c.textureId}';
 
   void _tick() {
     if (!mounted) return;
@@ -182,14 +183,14 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
           child: Container(
             color: Jp.surface,
             child: AnimatedBuilder(animation: c, builder: (_, __) => Stack(fit: StackFit.expand, children: [
-              if (c.image != null)
+              if (c.hasFrame)
                 Listener(
                   behavior: HitTestBehavior.opaque,
                   onPointerDown: (e) => _touch(t, 'down', e.localPosition, size),
                   onPointerMove: (e) => _touch(t, 'move', e.localPosition, size),
                   onPointerUp: (e) => _touch(t, 'up', e.localPosition, size),
                   onPointerCancel: (e) => _touch(t, 'up', e.localPosition, size),
-                  child: RawImage(image: c.image, fit: BoxFit.fill, filterQuality: Jp.fq),
+                  child: GameFrameView(connection: c),
                 ),
               if (main && native && rt != null && !c.jarBlocked) Positioned.fill(child: MidpOverlay(runtime: rt, conn: c, onError: (m) => _toast(m)))
               else if (!live || native || c.noGame || c.jarBlocked)

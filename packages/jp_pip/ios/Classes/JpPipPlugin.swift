@@ -17,6 +17,10 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    if call.method == "appVersion" {
+      result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+      return
+    }
     if call.method == "notify" {
       let a = call.arguments as? [String: Any]
       Notifier.post(title: (a?["title"] as? String) ?? "", body: (a?["body"] as? String) ?? "")

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../api.dart';
 import '../game/connection.dart';
+import '../game/frame_view.dart';
 import '../game/keypad.dart';
 import '../game/midp.dart';
 import '../emu/session.dart';
@@ -72,7 +73,7 @@ class _FloatingHostState extends State<FloatingHost> with WidgetsBindingObserver
   void didChangeAppLifecycleState(AppLifecycleState s) {
     for (final w in Floating.windows.value) {
       if (s == AppLifecycleState.paused) w.conn.pause();
-      if (s == AppLifecycleState.resumed) w.conn.resume();
+      if (s == AppLifecycleState.resumed && !w.collapsed) w.conn.resume();
     }
   }
 
@@ -145,7 +146,10 @@ class _FloatViewState extends State<_FloatView> {
         left: w.pos.dx, top: w.pos.dy,
         child: GestureDetector(
           onPanUpdate: (d) => _move(d.delta),
-          onTap: () => setState(() => w.collapsed = false),
+          onTap: () {
+            setState(() => w.collapsed = false);
+            w.conn.resume();
+          },
           child: Container(
             width: 58, height: 58,
             decoration: BoxDecoration(color: Colors.white, shape: BoxShape.circle, boxShadow: const [BoxShadow(color: Color(0x44000000), blurRadius: 8)]),
@@ -180,7 +184,10 @@ class _FloatViewState extends State<_FloatView> {
                   _hb(JpIcons.toolKeyboard, () => setState(() => w.keypad = !w.keypad), on: w.keypad),
                   _hb(JpIcons.toolExpand, () => setState(() => w.sizeStep = w.sizeStep == 2 ? 0 : w.sizeStep + 1)),
                   _hb(JpIcons.screen, _openInApp),
-                  _hb(JpIcons.chevronDown, () => setState(() => w.collapsed = true)),
+                  _hb(JpIcons.chevronDown, () {
+                    setState(() => w.collapsed = true);
+                    w.conn.pause();
+                  }),
                   GestureDetector(onTap: () => Floating._close(w), child: const SizedBox(width: 26, height: 26, child: Center(child: Text('✕', style: TextStyle(color: Colors.white, fontSize: 13))))),
                 ]),
               ),
@@ -192,14 +199,14 @@ class _FloatViewState extends State<_FloatView> {
                 void touch(String ph, Offset p) => c.touch(ph, (p.dx / size.width).clamp(0.0, 1.0), (p.dy / size.height).clamp(0.0, 1.0));
                 return Stack(fit: StackFit.expand, children: [
                   Container(color: Jp.bgFaint),
-                  if (c.image != null)
+                  if (c.hasFrame)
                     Listener(
                       behavior: HitTestBehavior.opaque,
                       onPointerDown: (e) => touch('down', e.localPosition),
                       onPointerMove: (e) => touch('move', e.localPosition),
                       onPointerUp: (e) => touch('up', e.localPosition),
                       onPointerCancel: (e) => touch('up', e.localPosition),
-                      child: RawImage(image: c.image, fit: BoxFit.fill, filterQuality: Jp.fq),
+                      child: GameFrameView(connection: c),
                     ),
                   if (!c.firstFrame || native)
                     GestureDetector(
