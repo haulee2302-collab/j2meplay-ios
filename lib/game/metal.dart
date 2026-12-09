@@ -21,14 +21,13 @@ class JpcMetal {
 
   Future<({int width, int height, bool presented})> render(
       Uint8List data, bool discard, bool present) async {
-    final r = await _channel.invokeMapMethod<String, dynamic>('render', {
-      'id': id, 'data': data, 'discard': discard, 'present': present,
-    });
+    final r = await _channel.invokeListMethod<Object?>(
+        'render', [id, data, discard, present]);
     if (r == null) throw StateError('JPC1 Metal render failed');
     return (
-      width: r['width'] as int,
-      height: r['height'] as int,
-      presented: r['presented'] == true,
+      width: r[0] as int,
+      height: r[1] as int,
+      presented: r[2] == true,
     );
   }
 

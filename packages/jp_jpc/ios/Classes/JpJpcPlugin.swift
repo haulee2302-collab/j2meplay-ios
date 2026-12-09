@@ -61,15 +61,14 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                 }
             }
         case "render":
-            guard let a = call.arguments as? [String: Any],
-                  let id = (a["id"] as? NSNumber)?.int64Value,
-                  let data = a["data"] as? FlutterStandardTypedData,
+            guard let a = call.arguments as? [Any], a.count == 4,
+                  let id = (a[0] as? NSNumber)?.int64Value,
+                  let data = a[1] as? FlutterStandardTypedData,
+                  let discard = a[2] as? Bool, let present = a[3] as? Bool,
                   let session = sessions[id] else {
                 result(FlutterError(code: "JPC_CLOSED", message: "Viewer closed", details: nil))
                 return
             }
-            let discard = a["discard"] as? Bool ?? false
-            let present = a["present"] as? Bool ?? true
             session.worker.async {
                 do {
                     let frame = try autoreleasepool {
@@ -84,8 +83,7 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                             session.texture.publish(pixel)
                             self.registry.textureFrameAvailable(id)
                         }
-                        result(["width": frame.width, "height": frame.height,
-                                "presented": frame.pixel != nil])
+                        result([frame.width, frame.height, frame.pixel != nil] as [Any])
                     }
                 } catch {
                     DispatchQueue.main.async { result(self.failure(error)) }
@@ -111,12 +109,24 @@ private final class MetalContext {
     let device: MTLDevice
     let pipeline: MTLRenderPipelineState
     let white: MTLTexture
+    let quadIndices: MTLBuffer
+    static let maxQuads = 682
 
     init() throws {
         guard let device = MTLCreateSystemDefaultDevice() else {
             throw JpcError.invalid("Metal unavailable")
         }
         self.device = device
+        var indices = [UInt16]()
+        indices.reserveCapacity(Self.maxQuads * 6)
+        for i in 0..<Self.maxQuads {
+            let v = UInt16(i * 4)
+            indices.append(contentsOf: [v, v + 1, v + 2, v + 2, v + 1, v + 3])
+        }
+        guard let indexBuffer = indices.withUnsafeBytes({ bytes in
+            device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared)
+        }) else { throw JpcError.invalid("Quad index buffer unavailable") }
+        quadIndices = indexBuffer
         let source = """
         #include <metal_stdlib>
         using namespace metal;
@@ -213,6 +223,11 @@ private struct TextSprite {
     var bytes: Int { texture.width * texture.height * 4 }
 }
 
+private struct CachedSprite {
+    let sprite: TextSprite
+    var lastUsed: UInt64
+}
+
 private final class MetalSession {
     let texture = JpcTexture()
     let worker = DispatchQueue(label: "jp.jpc.render", qos: .userInitiated)
@@ -227,8 +242,8 @@ private final class MetalSession {
     private var screen: MTLTexture?
     private var scratch: MTLTexture?
     private var resources: [Int: MTLTexture] = [:]
-    private var sprites: [String: TextSprite] = [:]
-    private var spriteOrder: [String] = []
+    private var sprites: [String: CachedSprite] = [:]
+    private var spriteClock: UInt64 = 0
     private var spriteBytes = 0
 
     init(_ context: MetalContext) throws {
@@ -314,10 +329,11 @@ private final class MetalSession {
 
     private func sprite(_ text: String, _ face: Int, _ style: Int, _ size: Int) throws -> TextSprite {
         let key = "\(face)|\(style)|\(size)|\(text)"
-        if let cached = sprites[key] {
-            if let i = spriteOrder.firstIndex(of: key) { spriteOrder.remove(at: i) }
-            spriteOrder.append(key)
-            return cached
+        spriteClock += 1
+        if var cached = sprites[key] {
+            cached.lastUsed = spriteClock
+            sprites[key] = cached
+            return cached.sprite
         }
         let base = face == 32 ? (UIFont(name: "Courier", size: CGFloat(size)) ?? UIFont.systemFont(ofSize: CGFloat(size)))
                               : UIFont.systemFont(ofSize: CGFloat(size))
@@ -353,12 +369,12 @@ private final class MetalSession {
         let sprite = TextSprite(texture: try context.uploaded(rgba, offset: 0, width: w, height: h), baseline: baseline)
         let limit = 4 * 1024 * 1024
         if sprite.bytes <= limit {
-            while spriteOrder.count >= 600 || spriteBytes + sprite.bytes > limit {
-                let old = spriteOrder.removeFirst()
-                spriteBytes -= sprites.removeValue(forKey: old)!.bytes
+            while sprites.count >= 600 || spriteBytes + sprite.bytes > limit {
+                guard let oldest = sprites.min(by: { $0.value.lastUsed < $1.value.lastUsed }) else { break }
+                spriteBytes -= oldest.value.sprite.bytes
+                sprites.removeValue(forKey: oldest.key)
             }
-            sprites[key] = sprite
-            spriteOrder.append(key)
+            sprites[key] = CachedSprite(sprite: sprite, lastUsed: spriteClock)
             spriteBytes += sprite.bytes
         }
         return sprite
@@ -575,6 +591,9 @@ private final class DrawBatch {
     private var pendingTexture: MTLTexture?
     private var pendingClip: Clip?
     private var pendingTint = SIMD4<Float>(repeating: 1)
+    private var encodedTexture: MTLTexture?
+    private var encodedClip: Clip?
+    private var encodedTint: SIMD4<Float>?
 
     init(context: MetalContext, queue: MTLCommandQueue, target: MTLTexture, clear: Bool, storage: VertexStorage) {
         self.context = context
@@ -607,6 +626,9 @@ private final class DrawBatch {
         e.setRenderPipelineState(context.pipeline)
         e.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(w), height: Double(h), znear: 0, zfar: 1))
         encoder = e
+        encodedTexture = nil
+        encodedClip = nil
+        encodedTint = nil
         hasScreenWrites = true
         clear = false
         return e
@@ -615,10 +637,19 @@ private final class DrawBatch {
     private func flush() throws {
         guard !storage.pending.isEmpty, let texture = pendingTexture, let c = pendingClip else { return }
         let e = try begin()
-        e.setScissorRect(MTLScissorRect(x: c.l, y: c.t, width: c.r - c.l, height: c.b - c.t))
-        e.setFragmentTexture(texture, index: 0)
-        var tint = pendingTint
-        e.setFragmentBytes(&tint, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+        if encodedClip != c {
+            e.setScissorRect(MTLScissorRect(x: c.l, y: c.t, width: c.r - c.l, height: c.b - c.t))
+            encodedClip = c
+        }
+        if encodedTexture !== texture {
+            e.setFragmentTexture(texture, index: 0)
+            encodedTexture = texture
+        }
+        if encodedTint != pendingTint {
+            var tint = pendingTint
+            e.setFragmentBytes(&tint, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
+            encodedTint = tint
+        }
         let n = storage.pending.count
         try storage.pending.withUnsafeBytes { bytes in
             if bytes.count <= 4096 {
@@ -628,7 +659,8 @@ private final class DrawBatch {
                 e.setVertexBuffer(buffer, offset: 0, index: 0)
             }
         }
-        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: n)
+        e.drawIndexedPrimitives(type: .triangle, indexCount: n / 4 * 6,
+                                indexType: .uint16, indexBuffer: context.quadIndices, indexBufferOffset: 0)
         storage.pending.removeAll(keepingCapacity: true)
         pendingTexture = nil
     }
@@ -665,7 +697,8 @@ private final class DrawBatch {
     private func quad(_ texture: MTLTexture, _ tint: SIMD4<Float>,
                       _ a: SIMD4<Float>, _ b: SIMD4<Float>, _ c: SIMD4<Float>, _ d: SIMD4<Float>) throws {
         guard !clip.empty else { return }
-        if pendingTexture !== texture || pendingClip != clip || pendingTint != tint || storage.pending.count >= 4092 {
+        if pendingTexture !== texture || pendingClip != clip || pendingTint != tint ||
+            storage.pending.count >= MetalContext.maxQuads * 4 {
             try flush()
             pendingTexture = texture
             pendingClip = clip
@@ -674,8 +707,6 @@ private final class DrawBatch {
         storage.pending.append(a)
         storage.pending.append(b)
         storage.pending.append(c)
-        storage.pending.append(c)
-        storage.pending.append(b)
         storage.pending.append(d)
     }
 
@@ -754,22 +785,35 @@ private final class DrawBatch {
         func edge(_ ax: Int, _ ay: Int, _ bx: Int, _ by: Int, _ px: Int, _ py: Int) -> Int {
             (px - ax) * (by - ay) - (py - ay) * (bx - ax)
         }
-        if edge(x1, y1, x2, y2, x3, y3) == 0 {
+        let area = edge(x1, y1, x2, y2, x3, y3)
+        if area == 0 {
             try line(x1, y1, x2, y2); try line(x2, y2, x3, y3); return
         }
         let l = max(clip.l, min(x1, x2, x3)), r = min(clip.r - 1, max(x1, x2, x3))
         let t = max(clip.t, min(y1, y2, y3)), b = min(clip.b - 1, max(y1, y2, y3))
         guard l <= r, t <= b else { return }
+        // Intersect the three inclusive integer half-planes per scanline.
+        // This preserves the original edge tests without scanning every pixel.
+        let sign = area > 0 ? 1 : -1
+        let edges = [
+            (sign * (y2 - y1), sign * (x2 - x1), sign * edge(x1, y1, x2, y2, l, t)),
+            (sign * (y3 - y2), sign * (x3 - x2), sign * edge(x2, y2, x3, y3, l, t)),
+            (sign * (y1 - y3), sign * (x1 - x3), sign * edge(x3, y3, x1, y1, l, t))
+        ]
         for y in t...b {
-            var start: Int?, end = l
-            for x in l...r {
-                let a = edge(x1, y1, x2, y2, x, y), c = edge(x2, y2, x3, y3, x, y), d = edge(x3, y3, x1, y1, x, y)
-                if (a >= 0 && c >= 0 && d >= 0) || (a <= 0 && c <= 0 && d <= 0) {
-                    if start == nil { start = x }
-                    end = x
+            var left = 0, right = r - l
+            for (slope, dy, initial) in edges {
+                let value = initial - dy * (y - t)
+                if slope > 0 {
+                    if value < 0 { left = max(left, (-value + slope - 1) / slope) }
+                } else if value < 0 {
+                    right = -1
+                    break
+                } else if slope < 0 {
+                    right = min(right, value / -slope)
                 }
             }
-            if let start = start { try fill(start, y, end - start + 1, 1) }
+            if left <= right { try fill(l + left, y, right - left + 1, 1) }
         }
     }
 
