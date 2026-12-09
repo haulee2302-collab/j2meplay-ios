@@ -2,7 +2,23 @@
 #import <zlib.h>
 #import <stdint.h>
 #import <limits.h>
+#import <stdlib.h>
 #import <string.h>
+
+BOOL JpcSameDrawing(NSData *first, NSData *second) {
+    if (first.length != second.length || first.length < 10) {
+        return NO;
+    }
+    const uint8_t *a = first.bytes, *b = second.bytes;
+    if (memcmp(a, b, 10) != 0) {
+        return NO;
+    }
+    const NSUInteger header = a[4] == 4 ? 26 : (a[4] == 3 ? 10 : 0);
+    if (header == 0 || first.length < header) {
+        return NO;
+    }
+    return memcmp(a + header, b + header, first.length - header) == 0;
+}
 
 @implementation JpcStreamDecoder {
     z_stream _stream;
@@ -35,8 +51,13 @@
         _initialized = YES;
     }
 
-    NSMutableData *output = [NSMutableData dataWithLength:(NSUInteger)size + 10];
-    uint8_t *destination = output.mutableBytes;
+    // zlib writes every byte before the frame is returned. Avoid zero-filling
+    // the output and let immutable NSData take ownership of the allocation.
+    const NSUInteger outputLength = (NSUInteger)size + 10;
+    uint8_t *destination = malloc(outputLength);
+    if (destination == NULL) {
+        return nil;
+    }
     memcpy(destination, bytes, 10);
     destination[5] &= ~4;
     _stream.next_in = (Bytef *)(bytes + 14);
@@ -58,19 +79,26 @@
         const uInt previousOut = _stream.avail_out;
         const int status = inflate(&_stream, Z_SYNC_FLUSH);
         if (status != Z_OK && status != Z_BUF_ERROR) {
+            free(destination);
             return nil;
         }
         if (checkingOverflow && _stream.avail_out == 0) {
+            free(destination);
             return nil;
         }
         if (_stream.avail_in == 0 && _stream.avail_out != 0) {
             break;
         }
         if (_stream.avail_in == previousIn && _stream.avail_out == previousOut) {
+            free(destination);
             return nil;
         }
     }
-    return checkingOverflow ? output : nil;
+    if (!checkingOverflow) {
+        free(destination);
+        return nil;
+    }
+    return [NSData dataWithBytesNoCopy:destination length:outputLength freeWhenDone:YES];
 }
 
 - (void)dealloc {

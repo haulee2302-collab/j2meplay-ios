@@ -220,6 +220,8 @@ private final class MetalSession {
     let queue: MTLCommandQueue
     private let decoder = JpcStreamDecoder()
     private var frameDirty = false
+    private var lastRepeatableFrame: Data?
+    private let vertexStorage = VertexStorage()
     private var cache: CVMetalTextureCache?
     private var pixelPool: CVPixelBufferPool?
     private var screen: MTLTexture?
@@ -388,13 +390,26 @@ private final class MetalSession {
         // Before the first keyframe, only advance the inflater.
         if discard { return (w, h, nil) }
         let (target, clear) = try self.target(w, h)
-        guard let command = queue.makeCommandBuffer() else { throw JpcError.invalid("Metal command buffer unavailable") }
-        let batch = DrawBatch(context: context, command: command, target: target, clear: clear)
+        let repeated = !clear && (lastRepeatableFrame.map { JpcSameDrawing($0, data) } ?? false)
+        if repeated && (!frameDirty || !present) { return (w, h, nil) }
+        let batch = DrawBatch(context: context, queue: queue, target: target, clear: clear, storage: vertexStorage)
         defer { batch.abort() }
+        // A repeated opaque redraw needs only the pending presentation, if any.
+        if repeated { return try complete(batch, present: present) }
+        lastRepeatableFrame = nil
+        var repeatable = !key && data.count <= 256 * 1024
+        var firstDraw = true
         if key { resources.removeAll(keepingCapacity: true) }
         while input.offset < data.count {
             let opcodeOffset = try input.take(1)
             let op = input.u8(opcodeOffset)
+            // Replaying alpha blends, screen reads or resource mutations is not
+            // necessarily idempotent. Only cache a complete opaque redraw.
+            if op == 2 || op == 3 || op == 4 || op == 15 { repeatable = false }
+            if op >= 10 && firstDraw && op != 10 {
+                firstDraw = false
+                repeatable = false
+            }
             switch op {
             case 1:
                 let p = try input.take(13)
@@ -426,6 +441,10 @@ private final class MetalSession {
             case 10, 11, 12:
                 let p = try input.take(8)
                 let a = input.i16(p), b = input.i16(p + 2), c = input.i16(p + 4), d = input.i16(p + 6)
+                if firstDraw {
+                    firstDraw = false
+                    repeatable = repeatable && batch.coversScreen(a, b, c, d)
+                }
                 if op == 10 { try batch.fill(a, b, c, d) }
                 else if op == 11 { try batch.line(a, b, c, d) }
                 else { try batch.rect(a, b, c, d) }
@@ -441,9 +460,12 @@ private final class MetalSession {
                 let start = try input.take(n)
                 guard rw > 0, rh > 0, n == rw * rh * 4 else { throw JpcError.invalid("RGB size mismatch") }
                 if !batch.clip.empty {
+                    try validateSize(rw, rh)
+                    let x = input.i16(p), y = input.i16(p + 2)
+                    if x >= batch.clip.r || y >= batch.clip.b || x + rw <= batch.clip.l || y + rh <= batch.clip.t { continue }
                     let resource = try context.uploaded(data, offset: start, width: rw, height: rh)
                     try batch.image(resource, sx: 0, sy: 0, width: rw, height: rh, transform: 0,
-                                    dx: input.i16(p), dy: input.i16(p + 2))
+                                    dx: x, dy: y)
                 }
             case 15:
                 let p = try input.take(12)
@@ -476,10 +498,16 @@ private final class MetalSession {
                 throw JpcError.invalid("Unsupported JPC1 opcode \(op)")
             }
         }
+        let result = try complete(batch, present: present)
+        if repeatable && !firstDraw { lastRepeatableFrame = data }
+        return result
+    }
+
+    private func complete(_ batch: DrawBatch, present: Bool) throws -> (width: Int, height: Int, pixel: CVPixelBuffer?) {
         try batch.finish()
         frameDirty = frameDirty || batch.hasScreenWrites
         let output = present && frameDirty ? try copyToPixel(batch) : nil
-        if !batch.hasCommands { return (w, h, nil) }
+        guard let command = batch.command else { return (batch.w, batch.h, nil) }
         command.commit()
         command.waitUntilCompleted()
         // Giữ CVMetalTexture đến khi GPU kết thúc blit.
@@ -488,7 +516,42 @@ private final class MetalSession {
             throw command.error ?? JpcError.invalid("Metal command failed")
         }
         if output != nil { frameDirty = false }
-        return (w, h, output?.0)
+        return (batch.w, batch.h, output?.0)
+    }
+}
+
+// Reuse CPU vertices and a bounded set of GPU buffers after the previous
+// command buffer has completed. Extra batches still allocate transiently.
+private final class VertexStorage {
+    var pending: [SIMD4<Float>] = []
+    private var buffers: [MTLBuffer] = []
+    private var used = 0
+    private let capacity = 64 * 1024
+
+    init() { pending.reserveCapacity(1024) }
+
+    func reset() {
+        pending.removeAll(keepingCapacity: true)
+        used = 0
+    }
+
+    func upload(_ bytes: UnsafeRawBufferPointer, device: MTLDevice) throws -> MTLBuffer {
+        if used < 4 && bytes.count <= capacity {
+            if used == buffers.count {
+                guard let buffer = device.makeBuffer(length: capacity, options: .storageModeShared) else {
+                    throw JpcError.invalid("Vertex buffer allocation failed")
+                }
+                buffers.append(buffer)
+            }
+            let buffer = buffers[used]
+            used += 1
+            buffer.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+            return buffer
+        }
+        guard let buffer = device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared) else {
+            throw JpcError.invalid("Vertex buffer allocation failed")
+        }
+        return buffer
     }
 }
 
@@ -496,7 +559,8 @@ private final class MetalSession {
 // clip và màu được gộp để hạn chế số draw call. Chỉ ngắt pass khi copy/patch.
 private final class DrawBatch {
     let context: MetalContext
-    let command: MTLCommandBuffer
+    private let queue: MTLCommandQueue
+    private(set) var command: MTLCommandBuffer?
     let target: MTLTexture
     var w: Int { target.width }
     var h: Int { target.height }
@@ -504,21 +568,29 @@ private final class DrawBatch {
     var clip: Clip
     var stroke = 0
     private var clear: Bool
+    private var clearColor = MTLClearColorMake(0, 0, 0, 1)
     private(set) var hasScreenWrites = false
-    private(set) var hasCommands = false
     private var encoder: MTLRenderCommandEncoder?
-    private var pending: [SIMD4<Float>] = []
+    private let storage: VertexStorage
     private var pendingTexture: MTLTexture?
     private var pendingClip: Clip?
     private var pendingTint = SIMD4<Float>(repeating: 1)
 
-    init(context: MetalContext, command: MTLCommandBuffer, target: MTLTexture, clear: Bool) {
+    init(context: MetalContext, queue: MTLCommandQueue, target: MTLTexture, clear: Bool, storage: VertexStorage) {
         self.context = context
-        self.command = command
+        self.queue = queue
         self.target = target
         self.clear = clear
+        self.storage = storage
         clip = Clip(l: 0, t: 0, r: target.width, b: target.height)
-        pending.reserveCapacity(1024)
+        storage.reset()
+    }
+
+    private func commandBuffer() throws -> MTLCommandBuffer {
+        if let command = command { return command }
+        guard let buffer = queue.makeCommandBuffer() else { throw JpcError.invalid("Metal command buffer unavailable") }
+        command = buffer
+        return buffer
     }
 
     private func begin() throws -> MTLRenderCommandEncoder {
@@ -527,40 +599,37 @@ private final class DrawBatch {
         let attachment = pass.colorAttachments[0]!
         attachment.texture = target
         attachment.loadAction = clear ? .clear : .load
-        attachment.clearColor = MTLClearColorMake(0, 0, 0, 1)
+        attachment.clearColor = clearColor
         attachment.storeAction = .store
-        guard let e = command.makeRenderCommandEncoder(descriptor: pass) else {
+        guard let e = try commandBuffer().makeRenderCommandEncoder(descriptor: pass) else {
             throw JpcError.invalid("Metal render encoder unavailable")
         }
         e.setRenderPipelineState(context.pipeline)
         e.setViewport(MTLViewport(originX: 0, originY: 0, width: Double(w), height: Double(h), znear: 0, zfar: 1))
         encoder = e
         hasScreenWrites = true
-        hasCommands = true
         clear = false
         return e
     }
 
     private func flush() throws {
-        guard !pending.isEmpty, let texture = pendingTexture, let c = pendingClip else { return }
+        guard !storage.pending.isEmpty, let texture = pendingTexture, let c = pendingClip else { return }
         let e = try begin()
         e.setScissorRect(MTLScissorRect(x: c.l, y: c.t, width: c.r - c.l, height: c.b - c.t))
         e.setFragmentTexture(texture, index: 0)
         var tint = pendingTint
         e.setFragmentBytes(&tint, length: MemoryLayout<SIMD4<Float>>.stride, index: 0)
-        let n = pending.count
-        try pending.withUnsafeBytes { bytes in
+        let n = storage.pending.count
+        try storage.pending.withUnsafeBytes { bytes in
             if bytes.count <= 4096 {
                 e.setVertexBytes(bytes.baseAddress!, length: bytes.count, index: 0)
             } else {
-                guard let buffer = context.device.makeBuffer(bytes: bytes.baseAddress!, length: bytes.count, options: .storageModeShared) else {
-                    throw JpcError.invalid("Vertex buffer allocation failed")
-                }
+                let buffer = try storage.upload(bytes, device: context.device)
                 e.setVertexBuffer(buffer, offset: 0, index: 0)
             }
         }
         e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: n)
-        pending.removeAll(keepingCapacity: true)
+        storage.pending.removeAll(keepingCapacity: true)
         pendingTexture = nil
     }
 
@@ -574,19 +643,19 @@ private final class DrawBatch {
     func abort() {
         encoder?.endEncoding()
         encoder = nil
+        storage.pending.removeAll(keepingCapacity: true)
     }
 
     func copy(_ from: MTLTexture, x: Int, y: Int, width: Int, height: Int,
               to: MTLTexture, dx: Int, dy: Int) throws {
         try finish()
-        guard let blit = command.makeBlitCommandEncoder() else { throw JpcError.invalid("Metal blit unavailable") }
+        guard let blit = try commandBuffer().makeBlitCommandEncoder() else { throw JpcError.invalid("Metal blit unavailable") }
         blit.copy(from: from, sourceSlice: 0, sourceLevel: 0,
                   sourceOrigin: MTLOrigin(x: x, y: y, z: 0),
                   sourceSize: MTLSize(width: width, height: height, depth: 1),
                   to: to, destinationSlice: 0, destinationLevel: 0,
                   destinationOrigin: MTLOrigin(x: dx, y: dy, z: 0))
         blit.endEncoding()
-        hasCommands = true
     }
 
     private func vertex(_ x: Int, _ y: Int, _ u: Float, _ v: Float) -> SIMD4<Float> {
@@ -596,18 +665,18 @@ private final class DrawBatch {
     private func quad(_ texture: MTLTexture, _ tint: SIMD4<Float>,
                       _ a: SIMD4<Float>, _ b: SIMD4<Float>, _ c: SIMD4<Float>, _ d: SIMD4<Float>) throws {
         guard !clip.empty else { return }
-        if pendingTexture !== texture || pendingClip != clip || pendingTint != tint || pending.count >= 4092 {
+        if pendingTexture !== texture || pendingClip != clip || pendingTint != tint || storage.pending.count >= 4092 {
             try flush()
             pendingTexture = texture
             pendingClip = clip
             pendingTint = tint
         }
-        pending.append(a)
-        pending.append(b)
-        pending.append(c)
-        pending.append(c)
-        pending.append(b)
-        pending.append(d)
+        storage.pending.append(a)
+        storage.pending.append(b)
+        storage.pending.append(c)
+        storage.pending.append(c)
+        storage.pending.append(b)
+        storage.pending.append(d)
     }
 
     func image(_ texture: MTLTexture, sx: Int, sy: Int, width: Int, height: Int,
@@ -636,10 +705,21 @@ private final class DrawBatch {
         try quad(texture, tint, corner(l, t), corner(r, t), corner(l, b), corner(r, b))
     }
 
+    func coversScreen(_ x: Int, _ y: Int, _ width: Int, _ height: Int) -> Bool {
+        clip.l == 0 && clip.t == 0 && clip.r == w && clip.b == h &&
+        min(x, x + width) <= 0 && max(x, x + width) >= w &&
+        min(y, y + height) <= 0 && max(y, y + height) >= h
+    }
+
     func fill(_ x: Int, _ y: Int, _ width: Int, _ height: Int) throws {
         let l = max(clip.l, min(x, x + width)), r = min(clip.r, max(x, x + width))
         let t = max(clip.t, min(y, y + height)), b = min(clip.b, max(y, y + height))
         guard l < r, t < b else { return }
+        if !hasScreenWrites && storage.pending.isEmpty && l == 0 && t == 0 && r == w && b == h {
+            clear = true
+            clearColor = MTLClearColorMake(Double(color.x), Double(color.y), Double(color.z), 1)
+            return
+        }
         try quad(context.white, color, vertex(l, t, 0, 0), vertex(r, t, 1, 0),
                  vertex(l, b, 0, 1), vertex(r, b, 1, 1))
     }
