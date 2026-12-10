@@ -17,7 +17,7 @@ final class AtomicHost {
                 receiver.value = new AtomicReferenceArray<>(GuestVm.arrayLength((Integer) args[0]));
                 return null;
             case "<init>([Ljava/lang/Object;)V":
-                receiver.value = new AtomicReferenceArray<>((Object[]) args[0]);
+                receiver.value = new AtomicReferenceArray<>(GuestVm.referenceValues(args[0]));
                 return null;
         }
         AtomicReferenceArray<Object> array = receiver.value;

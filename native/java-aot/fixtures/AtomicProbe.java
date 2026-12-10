@@ -41,7 +41,9 @@ public final class AtomicProbe extends MIDlet {
         int result() { return value; }
     }
 
-    static class Derived extends Base {
+    interface Marker {}
+
+    static class Derived extends Base implements Marker {
         Derived(int value) { super(value); }
         @Override int result() { return super.result() + 1; }
     }
@@ -66,6 +68,62 @@ public final class AtomicProbe extends MIDlet {
         AtomicReferenceArray<Object> copy = new AtomicReferenceArray<>(new Object[]{first, second});
         if (copy.get(1) != second) return -6;
         return array.length() * 20 + copy.length();
+    }
+
+    public static int referenceArrays() {
+        String[] words = new String[]{"first", "second", null};
+        Object value = words;
+        if (!(value instanceof String[]) || !(value instanceof Object[]) ||
+                words.length != 3 || words[2] != null) return -1;
+        Object[] objects = (Object[]) value;
+        objects[2] = "third";
+        if (words[0] != "first" || words[2] != "third") return -2;
+        AtomicReferenceArray<String> copy = new AtomicReferenceArray<>(words);
+        words[1] = "changed";
+        if (copy.get(1) != "second") return -3;
+        Derived[] derived = new Derived[]{new Derived(41)};
+        Object baseArray = derived;
+        if (!(baseArray instanceof Base[]) || ((Base[]) baseArray)[0].result() != 42) return -4;
+        String[][] nested = new String[1][];
+        nested[0] = words;
+        if (nested[0][2] != "third") return -5;
+        Object primitives = new int[1][];
+        if (!(primitives instanceof Object[]) || primitives instanceof String[]) return -6;
+        Object interfaces = new Derived[0];
+        if (!(interfaces instanceof Marker[]) || !(value instanceof CharSequence[])) return -7;
+        String[][] matrix = new String[2][3];
+        matrix[1][2] = "third";
+        int[][] numbers = new int[2][3];
+        numbers[1][2] = 42;
+        Object numberArray = numbers;
+        if (matrix[0][2] != null || matrix[1][2] != "third" || numbers[1][2] != 42 ||
+                !(numberArray instanceof Object[]) || numberArray instanceof Object[][]) return -8;
+        String[][][] partial = new String[2][1][];
+        if (partial[0][0] != null || partial[1].length != 1) return -9;
+        return 42;
+    }
+
+    public static void invalidStore() {
+        Object[] values = new String[1];
+        values[0] = new Derived(0);
+    }
+
+    public static void invalidCast() {
+        Object value = new Object[1];
+        String[] words = (String[]) value;
+    }
+
+    public static void invalidBounds() {
+        Object[] values = new String[0];
+        values[0] = null;
+    }
+
+    public static void invalidDimensions(int size) {
+        int[][] values = new int[0][size];
+    }
+
+    public static void excessiveDimensions() {
+        int[][] values = new int[300][300];
     }
 
     private static long wideField;

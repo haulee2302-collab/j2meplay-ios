@@ -252,23 +252,56 @@ public final class GuestVm implements Closeable {
     private boolean isInstance(Object value, String type) throws IOException {
         if (value == null) return false;
         if ("java/lang/Object".equals(type)) return true;
-        if (value.getClass().isArray()) {
-            return value.getClass().getName().replace('.', '/').equals(type) ||
-                    "java/lang/Cloneable".equals(type) || "java/io/Serializable".equals(type);
+        if (value instanceof ReferenceArray) {
+            return assignable(((ReferenceArray) value).descriptor, type);
         }
-        if (value instanceof String) return "java/lang/String".equals(type);
+        if (value.getClass().isArray()) {
+            return assignable(value.getClass().getName().replace('.', '/'), type);
+        }
+        if (value instanceof String) return assignable("java/lang/String", type);
         if (value == display) return DISPLAY.equals(type);
         if (value instanceof MidpGraphics) return GRAPHICS.equals(type);
-        if (value instanceof AtomicHost.Reference) return AtomicHost.OWNER.equals(type);
+        if (value instanceof AtomicHost.Reference) return assignable(AtomicHost.OWNER, type);
         if (value instanceof GuestObject) {
-            ClassData cls = ((GuestObject) value).type;
-            for (int depth = 0; cls != null && depth < 128; depth++, cls = parent(cls)) {
-                if (cls.name.equals(type)) return true;
-                if (hostRoot(cls.parent) && cls.parent.equals(type)) return true;
-                if (CANVAS.equals(cls.parent) && DISPLAYABLE.equals(type)) return true;
-            }
+            return assignable(((GuestObject) value).type.name, type);
         }
         return false;
+    }
+
+    private boolean assignable(String source, String target) throws IOException {
+        if (source.equals(target) || "java/lang/Object".equals(target)) return true;
+        if (source.startsWith("[")) {
+            if ("java/lang/Cloneable".equals(target) || "java/io/Serializable".equals(target)) return true;
+            if (!target.startsWith("[")) return false;
+            String from = source.substring(1), to = target.substring(1);
+            if (from.length() == 1 || to.length() == 1) return from.equals(to);
+            return assignable(componentType(source), componentType(target));
+        }
+        if (target.startsWith("[")) return false;
+        return classAssignable(source, target, new HashSet<String>(), 0);
+    }
+
+    private boolean classAssignable(String source, String target, Set<String> visited, int depth) throws IOException {
+        if (source == null) return false;
+        if (source.equals(target) || "java/lang/Object".equals(target)) return true;
+        if (depth >= 128 || !visited.add(source)) return false;
+        if (CANVAS.equals(source)) return DISPLAYABLE.equals(target);
+        if ("java/lang/String".equals(source)) {
+            return "java/io/Serializable".equals(target) || "java/lang/Comparable".equals(target) ||
+                    "java/lang/CharSequence".equals(target);
+        }
+        if (AtomicHost.OWNER.equals(source)) return "java/io/Serializable".equals(target);
+        if (!jar.hasClass(source)) return false;
+        ClassData cls = load(source);
+        for (String iface : cls.interfaces) {
+            if (classAssignable(iface, target, visited, depth + 1)) return true;
+        }
+        return classAssignable(cls.parent, target, visited, depth + 1);
+    }
+
+    private static String componentType(String descriptor) {
+        String component = descriptor.substring(1);
+        return component.startsWith("L") ? component.substring(1, component.length() - 1) : component;
     }
 
     private Object execute(ClassData cls, String name, String descriptor, Object receiver, Object[] args,
@@ -483,10 +516,33 @@ public final class GuestVm implements Closeable {
                 }
                 case 189: {
                     String type = cls.className(u2(code, pc)); pc += 2;
-                    if (!"java/lang/Object".equals(type)) throw new UnsupportedOperationException("Guest array: " + type);
-                    stack.add(new Object[arrayLength(integer(pop(stack)))]); break;
+                    String arrayDescriptor = type.startsWith("[") ? "[" + type : "[L" + type + ";";
+                    stack.add(new ReferenceArray(arrayDescriptor, arrayLength(integer(pop(stack))))); break;
                 }
-                case 190: stack.add(java.lang.reflect.Array.getLength(pop(stack))); break;
+                case 190: {
+                    Object array = pop(stack);
+                    stack.add(array instanceof ReferenceArray ? ((ReferenceArray) array).values.length
+                            : java.lang.reflect.Array.getLength(array));
+                    break;
+                }
+                case 197: {
+                    String arrayDescriptor = cls.className(u2(code, pc)); pc += 2;
+                    int dimensions = code[pc++] & 255;
+                    int rank = 0;
+                    while (rank < arrayDescriptor.length() && arrayDescriptor.charAt(rank) == '[') rank++;
+                    if (dimensions == 0 || dimensions > rank) throw new VerifyError("Invalid array dimensions");
+                    int[] lengths = new int[dimensions];
+                    for (int i = dimensions - 1; i >= 0; i--) lengths[i] = integer(pop(stack));
+                    long arrays = 1, slots = 0;
+                    for (int length : lengths) arrayLength(length);
+                    for (int length : lengths) {
+                        slots += arrays * (1L + length);
+                        if (slots > MAX_ARRAY_LENGTH + 1L) throw new IllegalArgumentException("Guest multidimensional array limit exceeded");
+                        arrays *= length;
+                    }
+                    stack.add(multiArray(arrayDescriptor, lengths, 0));
+                    break;
+                }
                 case 192: case 193: {
                     String type = cls.className(u2(code, pc)); pc += 2;
                     Object value = pop(stack);
@@ -628,7 +684,7 @@ public final class GuestVm implements Closeable {
             case 47: return ((long[]) array)[index];
             case 48: return ((float[]) array)[index];
             case 49: return ((double[]) array)[index];
-            case 50: return ((Object[]) array)[index];
+            case 50: return referenceValues(array)[index];
             case 51: return array instanceof boolean[] ? (((boolean[]) array)[index] ? 1 : 0)
                     : (int) ((byte[]) array)[index];
             case 52: return (int) ((char[]) array)[index];
@@ -637,14 +693,23 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static void arraySet(int op, Object array, int index, Object value) {
+    private void arraySet(int op, Object array, int index, Object value) throws IOException {
         if (array == null) throw new NullPointerException();
         switch (op) {
             case 79: ((int[]) array)[index] = (Integer) value; break;
             case 80: ((long[]) array)[index] = (Long) value; break;
             case 81: ((float[]) array)[index] = (Float) value; break;
             case 82: ((double[]) array)[index] = (Double) value; break;
-            case 83: ((Object[]) array)[index] = value; break;
+            case 83: {
+                Object[] values = referenceValues(array);
+                if (index < 0 || index >= values.length) throw new ArrayIndexOutOfBoundsException(index);
+                if (array instanceof ReferenceArray && value != null &&
+                        !isInstance(value, ((ReferenceArray) array).component)) {
+                    throw new ArrayStoreException(((ReferenceArray) array).component);
+                }
+                values[index] = value;
+                break;
+            }
             case 84:
                 if (array instanceof boolean[]) ((boolean[]) array)[index] = ((Integer) value & 1) != 0;
                 else ((byte[]) array)[index] = (byte) integer(value);
@@ -799,6 +864,35 @@ public final class GuestVm implements Closeable {
         byte[] code;
     }
 
+    private static Object multiArray(String descriptor, int[] lengths, int depth) {
+        int size = lengths[depth];
+        if (descriptor.length() == 2) {
+            int type = "ZCFDBSIJ".indexOf(descriptor.charAt(1));
+            if (type < 0) throw new VerifyError("Invalid primitive array descriptor");
+            return primitiveArray(type + 4, size);
+        }
+        ReferenceArray array = new ReferenceArray(descriptor, size);
+        if (depth + 1 < lengths.length) {
+            for (int i = 0; i < size; i++) array.values[i] = multiArray(descriptor.substring(1), lengths, depth + 1);
+        }
+        return array;
+    }
+
+    static Object[] referenceValues(Object array) {
+        return array instanceof ReferenceArray ? ((ReferenceArray) array).values : (Object[]) array;
+    }
+
+    private static final class ReferenceArray {
+        final String descriptor, component;
+        final Object[] values;
+
+        ReferenceArray(String descriptor, int length) {
+            this.descriptor = descriptor;
+            this.component = componentType(descriptor);
+            values = new Object[length];
+        }
+    }
+
     private static final class GuestObject {
         final ClassData type;
         final Map<FieldData, Object> values = new HashMap<>();
@@ -822,6 +916,7 @@ public final class GuestVm implements Closeable {
         final Object[] pool;
         final byte[] tags;
         final String name, parent;
+        final String[] interfaces;
         int initialization;
         final Map<String, MethodData> methods = new HashMap<>();
         final Map<String, FieldData> fields = new HashMap<>();
@@ -852,7 +947,8 @@ public final class GuestVm implements Closeable {
             in.readUnsignedShort(); name = className(in.readUnsignedShort());
             int superIndex = in.readUnsignedShort();
             parent = superIndex == 0 ? null : className(superIndex);
-            skip(in, 2 * in.readUnsignedShort());
+            interfaces = new String[in.readUnsignedShort()];
+            for (int i = 0; i < interfaces.length; i++) interfaces[i] = className(in.readUnsignedShort());
             int fieldCount = in.readUnsignedShort();
             for (int i = 0; i < fieldCount; i++) {
                 int access = in.readUnsignedShort();

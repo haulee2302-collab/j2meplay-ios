@@ -13,6 +13,12 @@ public final class GuestVmCheck {
             if (!result.equals(other)) throw new AssertionError("Second session");
             checkNumber(first, "numeric", "(JDIF)J", 228L, 9L, 3.5d, 3, 2.25f);
             checkNumber(first, "primitiveArrays", "(I)I", 60099, 200);
+            checkNumber(first, "referenceArrays", "()I", 42);
+            checkFailure(first, "invalidStore", "()V", ArrayStoreException.class);
+            checkFailure(first, "invalidCast", "()V", ClassCastException.class);
+            checkFailure(first, "invalidBounds", "()V", ArrayIndexOutOfBoundsException.class);
+            checkFailure(first, "invalidDimensions", "(I)V", NegativeArraySizeException.class, -1);
+            checkFailure(first, "excessiveDimensions", "()V", IllegalArgumentException.class);
             checkNumber(first, "switches", "(I)I", 13, 0);
             checkNumber(first, "switches", "(I)I", 23, 1);
             checkNumber(first, "switches", "(I)I", 41, -200);
@@ -42,7 +48,18 @@ public final class GuestVmCheck {
             }
         }
         checkWorkers(fixture);
-        System.out.println("PASS: JAR bytecode, numeric types, primitive arrays, switches, atomic array, inheritance, isolated static fields, MIDlet lifecycle, Canvas pixels, input and asynchronous sessions");
+        System.out.println("PASS: JAR bytecode, numeric types, primitive and typed reference arrays, multidimensional arrays, array exceptions, switches, atomic array, inheritance, isolated static fields, MIDlet lifecycle, Canvas pixels, input and asynchronous sessions");
+    }
+
+    private static void checkFailure(GuestVm vm, String method, String descriptor,
+                                     Class<? extends RuntimeException> expected, Object... args) throws Exception {
+        try {
+            vm.invokeStatic(vm.entryClass(), method, descriptor, args);
+        } catch (RuntimeException failure) {
+            if (expected.isInstance(failure)) return;
+            throw failure;
+        }
+        throw new AssertionError(method + " did not throw " + expected.getSimpleName());
     }
 
     private static void checkNumber(GuestVm vm, String method, String descriptor,
