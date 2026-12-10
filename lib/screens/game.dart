@@ -223,9 +223,9 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     final w = conn.frameW > 0 ? conn.frameW : (r.screenWidth > 0 ? r.screenWidth : 320);
     final h = conn.frameH > 0 ? conn.frameH : (r.screenHeight > 0 ? r.screenHeight : 400);
     final rt = conn.runtime;
-    final native = runtimeNativeKind(rt) != null;
+    final native = rt != null && runtimeNativeKind(rt) != null && !conn.jarBlocked;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
-    final live = conn.ready && conn.firstFrame && !conn.statusError;
+    final live = conn.ready && conn.hasLiveFrame && !conn.statusError;
     final (dot, label) = conn.statusError
         ? (Jp.danger, conn.statusText.isEmpty ? 'Lỗi kết nối' : conn.statusText)
         : live
@@ -281,7 +281,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                                 onPointerCancel: (e) => _touch('up', e.localPosition, size),
                                 child: GameFrameView(connection: conn),
                               ),
-                            if (!conn.firstFrame && rt == null)
+                            if (!conn.hasLiveFrame && !native && !conn.jarBlocked)
                               Container(
                                 color: Jp.surface,
                                 alignment: Alignment.center,
@@ -295,7 +295,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                                   ],
                                 ]),
                               ),
-                            if (native && rt != null && !conn.jarBlocked) Positioned.fill(child: MidpOverlay(runtime: rt, conn: conn, onError: (m) => _toast(m))),
+                            if (native) Positioned.fill(child: MidpOverlay(runtime: rt, conn: conn, onError: (m) => _toast(m))),
                             if (conn.jarBlocked)
                               Container(
                                 color: Jp.surface,

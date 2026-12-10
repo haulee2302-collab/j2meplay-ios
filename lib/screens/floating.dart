@@ -208,7 +208,7 @@ class _FloatViewState extends State<_FloatView> {
                       onPointerCancel: (e) => touch('up', e.localPosition),
                       child: GameFrameView(connection: c),
                     ),
-                  if (!c.firstFrame || native)
+                  if (!c.hasLiveFrame || native)
                     GestureDetector(
                       onTap: native ? _openInApp : null,
                       child: Container(

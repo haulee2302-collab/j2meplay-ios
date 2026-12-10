@@ -128,10 +128,12 @@ class JThread {
   bool done = false, daemon = false, yieldReq = false, notified = false;
   bool Function()? _blocker;
   int? _sleepUntil;
+  bool _eventDrivenBlock = false;
   bool Function()? get blocker => _blocker;
   set blocker(bool Function()? value) {
     _blocker = value;
     _sleepUntil = null;
+    _eventDrivenBlock = false;
   }
   void Function()? onWake;
   dynamic retVal;
@@ -441,6 +443,9 @@ class Vm {
     t.yieldReq = true;
   }
 
+  /// Notify the scheduler that an external I/O operation has progressed.
+  void signalIo() => _wakeScheduler();
+
   void _wakeScheduler() {
     final wake = _schedulerWake;
     if (wake != null && !wake.isCompleted) wake.complete();
@@ -457,7 +462,8 @@ class Vm {
 
     for (final t in threads) {
       final until = t._sleepUntil;
-      // Monitor, join, I/O và các blocker chưa có tín hiệu riêng vẫn poll.
+      if (t._eventDrivenBlock) continue;
+      // Monitor, join và các blocker chưa có tín hiệu riêng vẫn poll.
       sooner(until == null ? 8 : until - now);
     }
     for (final timer in timers) {
@@ -603,9 +609,10 @@ class Vm {
 
   /// Chặn luồng [t] đến khi [ready]; khi xong gọi [result] để thay giá trị trả về (đã đặt chỗ trên stack).
   /// [slots] = 2 cho long/double, 0 cho void.
-  dynamic block(JThread t, bool Function() ready, dynamic Function() result, {int slots = 1, dynamic placeholder = 0}) {
+  dynamic block(JThread t, bool Function() ready, dynamic Function() result, {int slots = 1, dynamic placeholder = 0, bool eventDriven = false}) {
     if (ready()) return result();
     t.blocker = ready;
+    t._eventDrivenBlock = eventDriven;
     t.yieldReq = true;
     t.onWake = () {
       try {

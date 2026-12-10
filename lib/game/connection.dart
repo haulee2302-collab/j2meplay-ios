@@ -64,6 +64,7 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   final frameImage = ValueNotifier<ui.Image?>(null);
   int? get textureId => _metalReady ? _metal?.id : null;
   bool get hasFrame => textureId != null || frameImage.value != null;
+  bool get hasLiveFrame => firstFrame && hasFrame;
   Access? access;
 
   final Api _api = Api.instance;

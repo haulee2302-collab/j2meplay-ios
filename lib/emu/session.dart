@@ -209,7 +209,7 @@ class EmuSession extends ChangeNotifier {
       final prep = await prepareJar(bytes, '$base/core_$jarId', sha256.convert(bytes).toString());
       if (_stopped) return false;
       if (prep == null) {
-        _log('Lõi C: không đọc được MIDlet-1, dùng bộ thông dịch Dart');
+        _log('JAR cần mạng hoặc thiếu MIDlet-1, dùng bộ thông dịch Dart');
         return false;
       }
       final rms = '$base/rms_core_$jarId';

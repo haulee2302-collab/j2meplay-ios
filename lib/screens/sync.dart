@@ -10,7 +10,6 @@ import '../game/frame_view.dart';
 import '../game/keypad.dart';
 import '../game/midp.dart';
 import '../theme.dart';
-import '../widgets.dart';
 import 'game.dart';
 import 'rental_dialogs.dart';
 
@@ -170,7 +169,7 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
   // ---------- màn hình một ô ----------
   Widget _screen(_Tile t, {bool main = false}) {
     final c = t.conn;
-    final live = c.firstFrame && !c.statusError;
+    final live = c.hasLiveFrame && !c.statusError;
     final rt = c.runtime;
     final native = runtimeNativeKind(rt) != null;
     return AspectRatio(

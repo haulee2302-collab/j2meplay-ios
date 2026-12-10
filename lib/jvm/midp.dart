@@ -28,12 +28,17 @@ void _rdInit(dynamic self, dynamic stream, String enc) {
 class StreamIn {
   Uint8List b;
   int p = 0;
-  bool live = false, closed = false;
+  bool live = false, closed = false, eventDriven = false;
   String? error;
   StreamIn(this.b);
   int get avail => b.length - p;
   void add(Uint8List d) {
     final rest = avail;
+    if (rest == 0) {
+      b = d;
+      p = 0;
+      return;
+    }
     final n = Uint8List(rest + d.length);
     n.setRange(0, rest, b, p);
     n.setRange(rest, n.length, d);
@@ -379,7 +384,8 @@ class Midp {
       return null;
     });
     dynamic rd(JThread t, StreamIn x, int Function() needFn, dynamic Function() f, {int slots = 1}) =>
-        !x.live ? f() : vm.block(t, () => x.closed || x.avail >= needFn(), f, slots: slots);
+        !x.live ? f() : vm.block(t, () => x.closed || x.avail >= needFn(), f,
+            slots: slots, eventDriven: x.eventDriven);
     int u16(StreamIn x) => x.avail < 2 ? 2 : 2 + ((x.b[x.p] << 8) | x.b[x.p + 1]);
     int readInto(StreamIn x, JArray arr, int off, int len) {
       if (len == 0) return 0;

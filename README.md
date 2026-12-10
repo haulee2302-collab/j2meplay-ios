@@ -4,6 +4,8 @@ Thư mục `appmobie/appios` là mã nguồn iOS chính trong JARPLAY. Đồng b
 
 ## Build IPA từ Windows
 
+Mỗi lần phát hành IPA có bản sửa mới, tăng số build sau dấu `+` trong `pubspec.yaml` thêm 1. Ví dụ `1.1.9+121` thành `1.1.9+122`.
+
 1. Đẩy nội dung thư mục `appios` lên repo GitHub dành riêng cho iOS (gốc repo chứa `pubspec.yaml` và `.github/workflows/ios.yml`).
 2. Chạy workflow Build iOS IPA (chưa ký) trên GitHub Actions. Workflow tạo khung iOS, sao chép lõi C, phân tích Dart và build trên macOS.
 3. Tải artifact `J2MEPlay-unsigned-ipa`. Tên IPA chứa phiên bản và build number lấy từ `pubspec.yaml`; workflow kiểm tra lại hai giá trị trong Info.plist trước khi đóng gói.

@@ -140,11 +140,16 @@ class JvmCore {
 Future<({String dir, String midlet})?> prepareJar(Uint8List bytes, String root, String stamp) async {
   final dir = Directory(root);
   final mark = File('$root/.ok');
-  if (!(await mark.exists()) || (await mark.readAsString()) != stamp) {
+  final dartStamp = '$stamp:dart-network-v1';
+  final coreStamp = '$stamp:core-v1';
+  final cached = await mark.exists() ? await mark.readAsString() : '';
+  if (cached == dartStamp) return null;
+  if (cached != coreStamp) {
     if (await dir.exists()) await dir.delete(recursive: true);
     await dir.create(recursive: true);
-    await compute(_extract, [bytes, root]);
-    await mark.writeAsString(stamp);
+    final supportsCore = await compute(_extract, [bytes, root]);
+    await mark.writeAsString(supportsCore ? coreStamp : dartStamp);
+    if (!supportsCore) return null;
   }
   final mf = File('$root/META-INF/MANIFEST.MF');
   if (!await mf.exists()) return null;
@@ -153,10 +158,21 @@ Future<({String dir, String midlet})?> prepareJar(Uint8List bytes, String root, 
   return (dir: root, midlet: cls);
 }
 
-void _extract(List<dynamic> a) {
+bool _extract(List<dynamic> a) {
   final bytes = a[0] as Uint8List;
   final root = a[1] as String;
   final ar = ZipDecoder().decodeBytes(bytes);
+  for (final f in ar) {
+    if (!f.isFile || !f.name.endsWith('.class')) continue;
+    // JVM class names are ASCII in the constant pool. The native core
+    // cannot run MIDlets that use Connector or java.net networking.
+    final contents = latin1.decode(f.content as List<int>);
+    if (contents.contains('javax/microedition/io/Connector') ||
+        contents.contains('java/net/Socket') ||
+        contents.contains('java/net/URL')) {
+      return false;
+    }
+  }
   for (final f in ar) {
     final name = f.name;
     if (name.contains('..')) continue;
@@ -166,6 +182,7 @@ void _extract(List<dynamic> a) {
       o.writeAsBytesSync(f.content as List<int>);
     }
   }
+  return true;
 }
 
 /// Lớp MIDlet đầu tiên trong MANIFEST (MIDlet-1: Tên, biểu tượng, lớp), dạng 'a/b/C'.

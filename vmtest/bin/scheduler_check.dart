@@ -65,6 +65,18 @@ Future<void> main() async {
     ready = true;
     await until(() => blocked.done);
 
+    var inputReady = false;
+    final io = vm.newThread(method, []);
+    vm.block(io, () => inputReady, () => null, slots: 0, eventDriven: true);
+    final beforeIo = alarms.where((alarm) => alarm.inMilliseconds == 8).length;
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    check(!io.done, 'I/O blocker ignored');
+    check(alarms.where((alarm) => alarm.inMilliseconds == 8).length == beforeIo,
+        'Event-driven I/O still polls');
+    inputReady = true;
+    vm.signalIo();
+    await until(() => io.done);
+
     final shortSleep = vm.newThread(method, []);
     final deadline = vm.clock.elapsedMilliseconds + 40;
     sleep.native!(vm, shortSleep, [40, null]);

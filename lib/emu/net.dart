@@ -27,7 +27,10 @@ class NetConn {
   bool httpStarted = false, httpDone = false;
   int length = -1;
   String? type;
-  NetConn(this.url);
+  final void Function()? onActivity;
+  NetConn(this.url, {this.onActivity}) {
+    input.eventDriven = onActivity != null;
+  }
 
   // ---- bộ đệm bắt tay proxy ----
   final BytesBuilder _hs = BytesBuilder();
@@ -42,6 +45,7 @@ class NetConn {
       if (w != null && !w.isCompleted) w.complete();
     } else {
       input.add(d);
+      onActivity?.call();
     }
   }
 
@@ -114,6 +118,7 @@ class NetConn {
       final rest = _hs.takeBytes();
       if (rest.isNotEmpty) input.add(rest);
       connected = true;
+      onActivity?.call();
       output.sink = (d) {
         if (!closed) s.add(d);
       };
@@ -126,7 +131,11 @@ class NetConn {
 
   Future<void> runHttp(LocalProxy? px) async {
     httpStarted = true;
-    if (closed) { httpDone = true; return; }
+    if (closed) {
+      httpDone = true;
+      onActivity?.call();
+      return;
+    }
     try {
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 20);
       _client = c;
@@ -144,8 +153,16 @@ class NetConn {
       resp.headers.forEach((k, v) => respHeaders[k.toLowerCase()] = v.join(','));
       length = resp.contentLength;
       type = resp.headers.contentType?.toString();
-      final data = await resp.fold<BytesBuilder>(BytesBuilder(), (b, d) { b.add(d); return b; });
-      if (!closed) input.add(data.takeBytes());
+      final data = await resp.fold<BytesBuilder>(
+        BytesBuilder(copy: false), (b, d) => b..add(d),
+      ).timeout(const Duration(seconds: 40));
+      if (!closed) {
+        final bytes = data.takeBytes();
+        input.b = bytes;
+        // MIDlets such as KPAH size their read from getLength(). The buffered
+        // length also works for chunked or transparently decompressed bodies.
+        length = bytes.length;
+      }
       input.closed = true;
     } catch (e) {
       failed = true;
@@ -155,6 +172,7 @@ class NetConn {
       _client?.close(force: true);
       _client = null;
       httpDone = true;
+      onActivity?.call();
       onClosed?.call();
       onClosed = null;
     }
@@ -176,6 +194,7 @@ class NetConn {
     _client = null;
     try { sock?.destroy(); } catch (_) {}
     sock = null;
+    onActivity?.call();
     onClosed?.call();
     onClosed = null;
   }
@@ -244,7 +263,7 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
     final m = RegExp(r'^(\w+):(?://)?([^:/;]*)(?::(\d+))?(.*)$').firstMatch(url);
     if (m == null) throw vm.ex('javax/microedition/io/ConnectionNotFoundException', url);
     final scheme = m.group(1)!.toLowerCase();
-    final c = NetConn(url);
+    final c = NetConn(url, onActivity: vm.signalIo);
     final o = JObject(vm.loadClass(C))..native = c;
     if (scheme == 'socket') {
       final host = m.group(2)!;
@@ -259,7 +278,7 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
           throw vm.ex('java/io/IOException', c.err ?? 'Không kết nối được');
         }
         return o;
-      }, placeholder: o);
+      }, placeholder: o, eventDriven: true);
     }
     if (scheme == 'http' || scheme == 'https') {
       c.isHttp = true;
@@ -278,9 +297,13 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
     if (!c.isHttp) return f();
     if (!c.httpStarted) {
       if (!c.closed) track(c);
-      unawaited(c.runHttp(proxy));
+      final uri = Uri.tryParse(c.url);
+      vm.onLog?.call('HTTP ${c.method} ${uri?.host ?? ''}');
+      unawaited(c.runHttp(proxy).then((_) {
+        if (c.failed) vm.onLog?.call('HTTP thất bại: ${c.err}');
+      }));
     }
-    return vm.block(t, () => c.httpDone, f, slots: slots);
+    return vm.block(t, () => c.httpDone, f, slots: slots, eventDriven: true);
   }
 
   all('setRequestMethod', '(Ljava/lang/String;)V', (v, t, a) { nc(a[0]).method = ss(a[1]); return null; });
@@ -360,7 +383,7 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
   vm.reg(SK, '<init>', '(Ljava/lang/String;I)V', (v, t, a) {
     final host = ss(a[1]);
     final port = i(a, 2);
-    final c = NetConn('socket://$host:$port');
+    final c = NetConn('socket://$host:$port', onActivity: vm.signalIo);
     (a[0] as JObject).native = c;
     vm.onLog?.call('Socket $host:$port${proxy != null ? ' qua proxy ${proxy.label}' : ''}');
     track(c);
@@ -368,7 +391,7 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
     return vm.block(t, () => c.connected || c.failed, () {
       if (c.failed) throw v.ex('java/io/IOException', c.err ?? 'Không kết nối được');
       return null;
-    });
+    }, eventDriven: true);
   });
   vm.reg(SK, 'getInputStream', '()Ljava/io/InputStream;', (v, t, a) => streamObj('java/io/DataInputStream', nc(a[0]).input));
   vm.reg(SK, 'getOutputStream', '()Ljava/io/OutputStream;', (v, t, a) => streamObj('java/io/DataOutputStream', nc(a[0]).output));
