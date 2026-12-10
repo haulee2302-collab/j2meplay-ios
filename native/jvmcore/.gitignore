@@ -1,5 +1,0 @@
-jvm
-test/*.class
-test/jpcview
-test/libtest
-rms_*.bin

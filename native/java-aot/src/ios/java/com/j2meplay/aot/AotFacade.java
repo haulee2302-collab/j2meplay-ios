@@ -1,0 +1,84 @@
+package com.j2meplay.aot;
+
+import java.io.File;
+import java.util.HashMap;
+import java.util.Map;
+import org.robovm.apple.foundation.NSObject;
+import org.robovm.apple.foundation.NSString;
+import org.robovm.apple.foundation.NSData;
+
+public final class AotFacade extends NSObject implements AotApi {
+    private static final AotFacade INSTANCE = new AotFacade();
+    private final Map<String, GuestSession> sessions = new HashMap<>();
+
+    public static NSObject instantiate() { return INSTANCE; }
+
+    @Override public int runProbe(NSString path) {
+        try (GuestVm vm = new GuestVm(new File(path.toString()))) {
+            Object result = vm.invokeStatic(vm.entryClass(), "run", "()I");
+            return result instanceof Integer ? (Integer) result : -100;
+        } catch (Exception | LinkageError error) {
+            return -101;
+        }
+    }
+
+    @Override public NSString startSession(NSString id, NSString path, int width, int height) {
+        String key = id.toString();
+        if (sessions.containsKey(key)) return error(new IllegalStateException("Session already exists"));
+        try {
+            sessions.put(key, new GuestSession(new File(path.toString()), width, height));
+            return new NSString("");
+        } catch (Exception | LinkageError failure) {
+            return error(failure);
+        }
+    }
+
+    @Override public NSString pollSession(NSString id, boolean render, boolean force) {
+        GuestSession session = sessions.get(id.toString());
+        if (session == null) return error(new IllegalStateException("Session closed"));
+        if (render) session.requestFrame(force);
+        return new NSString(session.status());
+    }
+
+    @Override public NSData takeFrame(NSString id) {
+        GuestSession session = sessions.get(id.toString());
+        if (session == null) return null;
+        byte[] pixels = session.takeFrame();
+        return pixels == null ? null : new NSData(pixels);
+    }
+
+    @Override public NSString keySession(NSString id, int code, boolean down) {
+        try {
+            require(id).key(code, down);
+            return new NSString("");
+        } catch (Exception | LinkageError failure) {
+            return error(failure);
+        }
+    }
+
+    @Override public NSString pointerSession(NSString id, NSString phase, int x, int y) {
+        try {
+            require(id).pointer(phase.toString(), x, y);
+            return new NSString("");
+        } catch (Exception | LinkageError failure) {
+            return error(failure);
+        }
+    }
+
+    @Override public NSString stopSession(NSString id) {
+        GuestSession session = sessions.remove(id.toString());
+        if (session != null) session.stop();
+        return new NSString("");
+    }
+
+    private GuestSession require(NSString id) {
+        GuestSession session = sessions.get(id.toString());
+        if (session == null) throw new IllegalStateException("Session closed");
+        return session;
+    }
+
+    private static NSString error(Throwable failure) {
+        return new NSString("error:" + failure.toString());
+    }
+
+}

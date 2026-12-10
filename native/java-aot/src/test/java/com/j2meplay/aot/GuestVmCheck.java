@@ -1,0 +1,93 @@
+package com.j2meplay.aot;
+
+import java.io.File;
+
+public final class GuestVmCheck {
+    public static void main(String[] args) throws Exception {
+        File fixture = new File(args[0]);
+        try (GuestVm first = new GuestVm(fixture); GuestVm second = new GuestVm(fixture)) {
+            if (!"AtomicProbe".equals(first.entryClass())) throw new AssertionError("Manifest");
+            Object result = first.invokeStatic(first.entryClass(), "run", "()I");
+            if (!Integer.valueOf(42).equals(result)) throw new AssertionError("Atomic result: " + result);
+            Object other = second.invokeStatic(second.entryClass(), "run", "()I");
+            if (!result.equals(other)) throw new AssertionError("Second session");
+            checkNumber(first, "numeric", "(JDIF)J", 228L, 9L, 3.5d, 3, 2.25f);
+            checkNumber(first, "primitiveArrays", "(I)I", 60099, 200);
+            checkNumber(first, "switches", "(I)I", 13, 0);
+            checkNumber(first, "switches", "(I)I", 23, 1);
+            checkNumber(first, "switches", "(I)I", 41, -200);
+            checkNumber(first, "switches", "(I)I", 42, 1000);
+            checkNumber(first, "switches", "(I)I", 43, 3);
+            checkState(first, 42);
+            checkState(first, 43);
+            checkState(second, 42);
+            first.startMidlet();
+            checkPixel(first.render(false), 0x123456);
+            if (first.render(false) != null) throw new AssertionError("Idle redraw");
+            first.key(53, true);
+            checkPixel(first.render(false), 0xabcdef);
+            first.pointer("down", 1, 2);
+            checkPixel(first.render(false), 0x010203);
+            first.pauseMidlet();
+            first.startMidlet();
+            first.destroyMidlet();
+            if (!first.isDestroyed()) throw new AssertionError("Destroy");
+            if (!Integer.valueOf(112).equals(first.invokeStatic(first.entryClass(), "lifecycle", "()I"))) {
+                throw new AssertionError("Lifecycle");
+            }
+            second.startMidlet();
+            checkPixel(second.render(false), 0x123456);
+            if (!Integer.valueOf(1).equals(second.invokeStatic(second.entryClass(), "lifecycle", "()I"))) {
+                throw new AssertionError("Lifecycle isolation");
+            }
+        }
+        checkWorkers(fixture);
+        System.out.println("PASS: JAR bytecode, numeric types, primitive arrays, switches, atomic array, inheritance, isolated static fields, MIDlet lifecycle, Canvas pixels, input and asynchronous sessions");
+    }
+
+    private static void checkNumber(GuestVm vm, String method, String descriptor,
+                                    Object expected, Object... args) throws Exception {
+        Object result = vm.invokeStatic(vm.entryClass(), method, descriptor, args);
+        if (!expected.equals(result))
+            throw new AssertionError(method + " expected " + expected + ", got " + result);
+    }
+
+    private static void checkWorkers(File fixture) throws Exception {
+        GuestSession first = new GuestSession(fixture, 240, 320);
+        GuestSession second = new GuestSession(fixture, 240, 320);
+        try {
+            checkPixel(waitFrame(first), 0x123456);
+            checkPixel(waitFrame(second), 0x123456);
+            first.key(53, true);
+            checkPixel(waitFrame(first), 0xabcdef);
+            second.requestFrame(true);
+            checkPixel(waitFrame(second), 0x123456);
+        } finally {
+            first.stop();
+            second.stop();
+        }
+    }
+
+    private static byte[] waitFrame(GuestSession session) throws Exception {
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (System.nanoTime() < deadline) {
+            if (session.status().startsWith("error:")) throw new AssertionError(session.status());
+            session.requestFrame(false);
+            byte[] frame = session.takeFrame();
+            if (frame != null) return frame;
+            Thread.sleep(5);
+        }
+        throw new AssertionError("Guest worker frame timeout: " + session.status());
+    }
+
+    private static void checkPixel(byte[] frame, int rgb) {
+        if (frame == null || frame.length != 240 * 320 * 4) throw new AssertionError("Frame size");
+        int pixel = (frame[0] & 255) | ((frame[1] & 255) << 8) | ((frame[2] & 255) << 16);
+        if (pixel != rgb || (frame[3] & 255) != 255) throw new AssertionError("Frame pixel: " + pixel);
+    }
+
+    private static void checkState(GuestVm vm, int expected) throws Exception {
+        Object value = vm.invokeStatic(vm.entryClass(), "state", "()I");
+        if (!Integer.valueOf(expected).equals(value)) throw new AssertionError("Guest state: " + value);
+    }
+}

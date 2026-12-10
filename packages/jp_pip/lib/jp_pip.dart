@@ -6,6 +6,14 @@ import 'package:flutter/services.dart';
 class JpPip {
   static const MethodChannel _ch = MethodChannel('jp_pip');
 
+  static Future<String?> appVersion() async {
+    try {
+      return await _ch.invokeMethod<String>('appVersion');
+    } catch (_) {
+      return null;
+    }
+  }
+
   static Future<bool> supported() async {
     try {
       return (await _ch.invokeMethod<bool>('supported')) ?? false;
@@ -23,9 +31,9 @@ class JpPip {
     }
   }
 
-  static Future<void> frame(Uint8List rgba, int w, int h) async {
+  static Future<void> frame(Uint8List pixels, int w, int h, {bool bgra = false}) async {
     try {
-      await _ch.invokeMethod('frame', {'data': rgba, 'w': w, 'h': h});
+      await _ch.invokeMethod('frame', {'data': pixels, 'w': w, 'h': h, 'bgra': bgra});
     } catch (_) {}
   }
 

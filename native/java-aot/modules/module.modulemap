@@ -1,0 +1,5 @@
+framework module JpAot {
+    umbrella header "JpAot.h"
+    export *
+    module * { export * }
+}

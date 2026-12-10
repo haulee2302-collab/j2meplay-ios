@@ -1,0 +1,103 @@
+package com.j2meplay.aot;
+
+import java.io.File;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+
+/** Serial guest work on an isolated Java worker, with a single pending frame. */
+final class GuestSession {
+    private final ThreadPoolExecutor worker;
+    private final AtomicReference<byte[]> frame = new AtomicReference<>();
+    private volatile String status = "starting";
+    private volatile boolean stopped;
+    private boolean rendering, forceNext;
+    private GuestVm vm;
+
+    GuestSession(File path, int width, int height) {
+        worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
+                new ArrayBlockingQueue<Runnable>(128), task -> {
+                    Thread thread = new Thread(task, "J2ME-guest");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+        submit(() -> {
+            vm = new GuestVm(path, width, height);
+            vm.startMidlet();
+            updateStatus();
+        });
+    }
+
+    String status() { return status; }
+    byte[] takeFrame() { return frame.getAndSet(null); }
+
+    synchronized void requestFrame(boolean force) {
+        if (stopped || "ended".equals(status) || status.startsWith("error:")) return;
+        forceNext |= force;
+        if (rendering || !"running".equals(status)) return;
+        rendering = true;
+        boolean redraw = forceNext;
+        forceNext = false;
+        if (!submit(() -> {
+            try {
+                byte[] pixels = vm.render(redraw);
+                if (pixels != null && !stopped) frame.set(pixels);
+            } finally {
+                synchronized (GuestSession.this) { rendering = false; }
+            }
+        })) rendering = false;
+    }
+
+    void key(int code, boolean down) {
+        submit(() -> vm.key(code, down));
+    }
+
+    void pointer(String phase, int x, int y) {
+        submit(() -> vm.pointer(phase, x, y));
+    }
+
+    private synchronized boolean submit(GuestWork work) {
+        if (stopped || status.startsWith("error:") || "ended".equals(status)) return false;
+        try {
+            worker.execute(() -> {
+                if (stopped || status.startsWith("error:") || "ended".equals(status)) return;
+                try {
+                    work.run();
+                    updateStatus();
+                } catch (Exception | LinkageError | StackOverflowError failure) {
+                    status = "error:" + failure;
+                }
+            });
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException failure) {
+            status = "error:Guest input queue is full";
+            return false;
+        }
+    }
+
+    private void updateStatus() {
+        if (vm != null && !status.startsWith("error:")) {
+            status = vm.isDestroyed() ? "ended" : "running";
+        }
+    }
+
+    synchronized void stop() {
+        if (stopped) return;
+        stopped = true;
+        frame.set(null);
+        worker.getQueue().clear();
+        worker.execute(() -> {
+            if (vm == null) return;
+            try { vm.destroyMidlet(); }
+            catch (Exception | LinkageError | StackOverflowError ignored) {}
+            finally {
+                try { vm.close(); } catch (Exception ignored) {}
+                vm = null;
+            }
+        });
+        worker.shutdown();
+    }
+
+    private interface GuestWork { void run() throws Exception; }
+}

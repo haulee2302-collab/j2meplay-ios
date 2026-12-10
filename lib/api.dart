@@ -31,8 +31,10 @@ class Rental {
 
   int get endsMs => endsAt <= 0 ? 0 : (endsAt < 100000000000 ? endsAt * 1000 : endsAt);
   bool get expired => endsMs > 0 && endsMs <= DateTime.now().millisecondsSinceEpoch;
+  bool get hasTime => endsMs > DateTime.now().millisecondsSinceEpoch &&
+      !const {'expired', 'stopped', 'provision_failed'}.contains(status);
   bool get poweredOff => status == 'powered_off';
-  bool get viewable => !expired && !poweredOff;
+  bool get viewable => hasTime && !poweredOff;
   factory Rental.from(Map<String, dynamic> o) {
     final screen = o['screen'] as Map<String, dynamic>?;
     int n(dynamic v) => v is num ? v.toInt() : int.tryParse('$v') ?? 0;

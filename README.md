@@ -1,13 +1,20 @@
 # J2ME Play cho iPhone (Flutter)
 
-Giao diện và bố cục theo bản Android (`../app`): đăng nhập, Phiên thuê (thuê, khởi động lại, tắt), Kho JAR, Tài khoản, màn game.
+Thư mục `appmobie/appios` là mã nguồn iOS chính trong JARPLAY. Bao gồm giao diện Flutter, phiên thuê J2ME, JPC1, Google Sign-In, kho JAR, đồng bộ phiên, giả lập Java local và PiP.
 
-## Chưa có trong bản này
-- Luồng hình ảnh game (websocket JPC1 + bộ vẽ lệnh) — khung game hiện "Xin chờ".
-- Phím ảo chưa gửi vào game; trang "Xem tất cả"; đăng nhập Google; nạp tiền trong app (mở website).
-- Giả lập chạy JAR trên máy: iOS không hỗ trợ.
+## Runtime giả lập local
 
-## Build IPA từ Windows (không cần Mac)
-1. Đẩy thư mục `appios` này lên một repo GitHub riêng (thư mục này là gốc repo, đã có sẵn `.github/workflows/ios.yml`).
-2. Vào tab Actions → "Build iOS IPA (chưa ký)" → Run workflow.
-3. Tải artifact `J2MEPlay-unsigned-ipa`, cài bằng Sideloadly/AltStore với Apple ID (hết hạn sau 7 ngày với tài khoản miễn phí).
+`native/java-aot` chứa trình thông dịch bytecode guest viết bằng Java và được RoboVM biên dịch AOT thành framework ARM64. JAR nhập sau khi cài app được đọc và thực thi bởi runtime này. Mỗi phiên có VM và luồng xử lý riêng, giao diện Flutter sử dụng texture CoreVideo qua plugin `jp_aot`. Đây là runtime local duy nhất. Mã nguồn bộ thông dịch Dart và JVM C thử nghiệm đã được loại bỏ.
+
+Runtime đang phát triển: đã kiểm thử AtomicReferenceArray, số học int/long/float/double, mảng nguyên thủy, switch, vòng đời MIDlet, Canvas cơ bản, phím/chạm và cách ly hai phiên chạy đồng thời trên JVM máy phát triển. Còn thiếu nhiều opcode, Java/MIDP API, lập lịch guest thread, mạng/proxy, RMS, âm thanh và các thao tác đồ họa đầy đủ. Dữ liệu RMS cũ được giữ trong thư mục người dùng. Tính tương thích với game, build framework iOS và hiệu năng trên iPhone cần kiểm thử riêng. Chạy `bash native/java-aot/check.sh` trên môi trường có JDK 17 để kiểm tra runtime. Fixture `native/java-aot/fixtures/T.java` được giữ lại để mở rộng kiểm thử tương thích Java.
+
+## Build IPA từ Windows
+
+Mỗi lần phát hành IPA có bản sửa mới, tăng số build sau dấu `+` trong `pubspec.yaml` thêm 1. Ví dụ `1.1.9+121` thành `1.1.9+122`.
+
+1. Đẩy nội dung thư mục `appios` lên repo GitHub dành riêng cho iOS (gốc repo chứa `pubspec.yaml` và `.github/workflows/ios.yml`).
+2. Chạy workflow Build iOS IPA (chưa ký) trên GitHub Actions. Workflow kiểm thử Java, build framework RoboVM ARM64, tạo khung iOS, phân tích Dart và build trên macOS. IPA chỉ được đóng gói khi framework Java đã được nhúng.
+3. Tải artifact `J2MEPlay-unsigned-ipa`. Tên IPA chứa phiên bản và build number lấy từ `pubspec.yaml`; workflow kiểm tra lại hai giá trị trong Info.plist trước khi đóng gói.
+4. Ký IPA bằng provisioning profile phù hợp Bundle ID và thiết bị trước khi cài.
+
+Không sao chép cache, thư mục build hoặc file IPA cũ vào mã nguồn iOS. Thư mục `native/java-aot` và `packages` là các thành phần build cần giữ.

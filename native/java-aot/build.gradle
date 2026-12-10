@@ -1,0 +1,21 @@
+buildscript {
+    repositories { mavenCentral() }
+    dependencies { classpath 'com.mobidevelop.robovm:robovm-gradle-plugin:2.3.26' }
+}
+
+apply plugin: 'java'
+apply plugin: 'robovm'
+
+repositories { mavenCentral() }
+
+dependencies {
+    implementation 'com.mobidevelop.robovm:robovm-rt:2.3.26'
+    implementation 'com.mobidevelop.robovm:robovm-cocoatouch:2.3.26'
+}
+
+sourceSets.main.java.srcDir 'src/ios/java'
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}

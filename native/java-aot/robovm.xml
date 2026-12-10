@@ -1,0 +1,24 @@
+<config>
+    <executableName>JpAot</executableName>
+    <os>ios</os>
+    <arch>arm64</arch>
+    <target>framework</target>
+    <iosInfoPList>Info.plist.xml</iosInfoPList>
+    <forceLinkClasses>
+        <pattern>com.j2meplay.aot.AotFacade</pattern>
+        <pattern>com.j2meplay.aot.AotApi</pattern>
+    </forceLinkClasses>
+    <resources>
+        <resource>
+            <directory>headers</directory>
+            <targetPath>Headers</targetPath>
+        </resource>
+        <resource>
+            <directory>modules</directory>
+            <targetPath>Modules</targetPath>
+        </resource>
+    </resources>
+    <frameworks>
+        <framework>Foundation</framework>
+    </frameworks>
+</config>

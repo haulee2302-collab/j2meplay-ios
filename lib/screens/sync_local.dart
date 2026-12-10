@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import '../emu/screens_ui.dart';
+import '../emu/frame_view.dart';
 import '../emu/session.dart';
 import '../game/connection.dart';
 import '../game/keypad.dart';
@@ -109,7 +109,7 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
 
   double m(double v, double lo, double hi) => v < lo ? lo : (v > hi ? hi : v);
 
-  Widget _screen(EmuSession s, {bool main = false}) {
+  Widget _screen(EmuSession s) {
     final inst = s.inst;
     return AspectRatio(
       aspectRatio: inst.width / inst.height,
@@ -120,26 +120,25 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
           child: Container(
             color: Jp.surface,
             child: AnimatedBuilder(
-              animation: Listenable.merge([s, s.frame]),
-              builder: (_, __) => Stack(fit: StackFit.expand, children: [
-                if (s.frame.value != null)
+              animation: s,
+              builder: (_, __) => EmuFrameView(session: s, builder: (_) => Stack(fit: StackFit.expand, children: [
+                if (s.texture.value != null)
                   Listener(
                     behavior: HitTestBehavior.opaque,
                     onPointerDown: (e) => _touch(s, 'down', e.localPosition, size),
                     onPointerMove: (e) => _touch(s, 'move', e.localPosition, size),
                     onPointerUp: (e) => _touch(s, 'up', e.localPosition, size),
                     onPointerCancel: (e) => _touch(s, 'up', e.localPosition, size),
-                    child: RawImage(image: s.frame.value, fit: BoxFit.fill, filterQuality: Jp.fq),
+                    child: Texture(textureId: s.texture.value!, filterQuality: Jp.fq),
                   ),
-                if (s.frame.value == null || s.error)
+                if (s.texture.value == null || s.error)
                   Container(
                     color: Jp.surface,
                     padding: const EdgeInsets.all(6),
                     alignment: Alignment.center,
                     child: Text(s.status, maxLines: 3, textAlign: TextAlign.center, style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: s.error ? Jp.danger : Jp.text)),
                   ),
-                if (main && s.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: s.midp!)),
-              ]),
+              ])),
             ),
           ),
         );
@@ -209,7 +208,7 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
             decoration: BoxDecoration(color: Jp.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: Jp.line)),
             clipBehavior: Clip.antiAlias,
             child: Column(mainAxisSize: MainAxisSize.min, children: [
-              Padding(padding: const EdgeInsets.all(3), child: _screen(s, main: true)),
+              Padding(padding: const EdgeInsets.all(3), child: _screen(s)),
               if (mainKeypad) ...[Divider(height: 1, color: Jp.line), Container(color: _panelBg, child: Keypad(_mainTarget))],
             ]),
           ),

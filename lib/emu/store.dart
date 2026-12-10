@@ -5,10 +5,9 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:path_provider/path_provider.dart';
 
-import '../jvm/jar.dart';
+import 'jar_metadata.dart';
 import 'proxy.dart';
 export 'proxy.dart';
-import '../jvm/vm.dart';
 
 
 
@@ -114,14 +113,18 @@ class EmuStore {
     await (await jarFile(id)).writeAsBytes(bytes);
     var item = DeviceJar(id, name, bytes.length, DateTime.now().millisecondsSinceEpoch);
     try {
-      final vm = Vm();
-      final info = loadJar(vm, bytes);
-      final hasMain = info.midletClass != null && vm.jarClasses.containsKey(info.midletClass);
-      if (vm.jarClasses.isEmpty) throw StateError('JAR không có lớp Java');
+      final archive = ZipDecoder().decodeBytes(bytes);
+      final info = JarInfo.fromArchive(archive);
+      final classes = archive.files.where((f) => f.isFile && f.name.endsWith('.class'));
+      if (classes.isEmpty) throw StateError('JAR không có lớp Java');
+      final hasMain = info.midletClass != null && classes.any((f) => f.name == '${info.midletClass}.class');
       // icon: MIDlet-Icon hoặc trường thứ 2 của MIDlet-1
       final m1 = info.attrs['MIDlet-1']?.split(',').map((e) => e.trim()).toList();
       final iconPath = (info.attrs['MIDlet-Icon'] ?? (m1 != null && m1.length > 1 ? m1[1] : '')).replaceFirst(RegExp(r'^/'), '');
-      final iconBytes = iconPath.isEmpty ? null : vm.jarResources[iconPath];
+      final iconEntry = iconPath.isEmpty ? null : archive.findFile(iconPath) ?? archive.findFile('/$iconPath');
+      final iconBytes = iconEntry != null && iconEntry.isFile && iconEntry.size <= 16 * 1024 * 1024
+          ? iconEntry.content as List<int>
+          : null;
       if (iconBytes != null) await (await iconFile(id)).writeAsBytes(iconBytes);
       item = DeviceJar(id, name, bytes.length, item.createdAt,
           compiled: hasMain, title: info.midletName ?? '', error: hasMain ? '' : 'Không tìm thấy MIDlet chính trong MANIFEST');

@@ -1,0 +1,36 @@
+name: Java AOT runtime check
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'native/java-aot/**'
+      - '.github/workflows/java-aot.yml'
+jobs:
+  runtime:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: native/java-aot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+      - run: bash check.sh
+      - name: Build ARM64 RoboVM framework
+        run: gradle --no-daemon -Probovm.arch=arm64 -Probovm.os=ios -Probovm.skipSigning=true robovmInstall
+      - name: Verify native framework exists
+        run: |
+          binary="$(find build -type f -path '*/JpAot.framework/JpAot' -print -quit)"
+          test -n "$binary"
+          file "$binary"
+          lipo -verify_arch arm64 "$binary"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: JpAot-framework
+          path: native/java-aot/build/**/JpAot.framework/
+          if-no-files-found: error
