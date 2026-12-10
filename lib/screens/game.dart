@@ -69,7 +69,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   bool showPad = true, tools = false;
   late Rental rental = widget.rental;
   List<Product> products = [];
-  Timer? _tick;
   String? toastMsg;
   Timer? _toastT;
   final _keyboardFocus = FocusNode();
@@ -87,7 +86,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     _keyboardInput.addListener(_onKeyboardInput);
     conn = GameConnection(widget.rental.id)..addListener(_onConn);
     conn.start();
-    _tick = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); });
     SharedPrefsLite.load().then((v) { if (mounted) setState(() => showPad = v); });
     _refreshRental();
     Api.instance.products().then((p) { if (mounted) setState(() => products = p); }).catchError((_) {});
@@ -104,7 +102,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _tick?.cancel();
     _toastT?.cancel();
     _keyboardInput.dispose();
     _keyboardFocus.dispose();
@@ -172,14 +169,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
     conn.touch(phase, x, y);
   }
 
-  String _countdown(int ms) {
-    if (ms <= 0) return '--:--:--';
-    final s = ms ~/ 1000, d = s ~/ 86400, h = (s % 86400) ~/ 3600, mi = (s % 3600) ~/ 60, sec = s % 60;
-    String t(int n) => n.toString().padLeft(2, '0');
-    final hms = '${t(h)}:${t(mi)}:${t(sec)}';
-    return d > 0 ? '$d ngày $hms' : hms;
-  }
-
   Future<void> _action(String kind) async {
     final r = Rental(rental.id, rental.deviceName, 'active', rental.endsAt, null, null, null, conn.frameW, conn.frameH);
     final msg = await showRentalAction(context, kind, r);
@@ -242,7 +231,6 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
         : live
             ? (Jp.success, 'Đang chạy')
             : (const Color(0xFFE0A100), conn.statusText.isEmpty ? 'Đang kết nối…' : conn.statusText);
-    final left = r.endsMs - DateTime.now().millisecondsSinceEpoch;
     return Scaffold(
       backgroundColor: _pageBg,
       body: Column(children: [
@@ -262,7 +250,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
             ])),
             Column(crossAxisAlignment: CrossAxisAlignment.end, mainAxisSize: MainAxisSize.min, children: [
               if (r.deviceCode.isNotEmpty) Text(r.deviceCode, maxLines: 1, style: TextStyle(fontSize: 11, color: _headSub, fontFamily: 'Menlo', fontFamilyFallback: const ['monospace'])),
-              Text(_countdown(left), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: _headTimer, fontFamily: 'Menlo', fontFamilyFallback: const ['monospace'])),
+              _RentalCountdown(endsMs: r.endsMs, color: _headTimer),
             ]),
           ]),
         ),
@@ -671,4 +659,82 @@ class _JarSheetState extends State<JarSheet> {
       ),
     );
   }
+}
+
+
+class _RentalCountdown extends StatefulWidget {
+  const _RentalCountdown({required this.endsMs, required this.color});
+
+  final int endsMs;
+  final Color color;
+
+  @override
+  State<_RentalCountdown> createState() => _RentalCountdownState();
+}
+
+class _RentalCountdownState extends State<_RentalCountdown>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  String _label = '';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _update();
+  }
+
+  @override
+  void didUpdateWidget(covariant _RentalCountdown oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.endsMs != widget.endsMs) _update();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _update();
+    } else if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _timer?.cancel();
+    }
+  }
+
+  void _update() {
+    _timer?.cancel();
+    final left = widget.endsMs - DateTime.now().millisecondsSinceEpoch;
+    final label = _countdown(left);
+    if (label != _label) setState(() => _label = label);
+    if (left > 0) {
+      final delay = left < 1000 ? left : left % 1000 + 1;
+      _timer = Timer(Duration(milliseconds: delay), _update);
+    }
+  }
+
+  String _countdown(int ms) {
+    if (ms <= 0) return '--:--:--';
+    final s = ms ~/ 1000, d = s ~/ 86400, h = (s % 86400) ~/ 3600, mi = (s % 3600) ~/ 60, sec = s % 60;
+    String t(int n) => n.toString().padLeft(2, '0');
+    final hms = '${t(h)}:${t(mi)}:${t(sec)}';
+    return d > 0 ? '$d ngày $hms' : hms;
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(
+        _label,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: widget.color,
+          fontFamily: 'Menlo',
+          fontFamilyFallback: const ['monospace'],
+        ),
+      );
 }

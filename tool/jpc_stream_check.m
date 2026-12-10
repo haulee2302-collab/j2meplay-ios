@@ -82,6 +82,16 @@ int main(void) {
         // The renderer may retain a decoded frame while the dictionary advances.
         assert([[retained subdataWithRange:NSMakeRange(10, body.length)] isEqualToData:body]);
         assert((((const uint8_t *)retained.bytes)[5] & 1) == 0);
+        JpcStreamDecoder *reusing = [JpcStreamDecoder new];
+        NSData *borrowed = [reusing decodeBorrowedFrame:first];
+        NSData *snapshot = [NSData dataWithBytes:borrowed.bytes length:borrowed.length];
+        assert([snapshot isEqualToData:retained]);
+        const void *storage = borrowed.bytes;
+        NSData *updated = [reusing decodeBorrowedFrame:second];
+        assert(updated.bytes == storage);
+        assert((((const uint8_t *)updated.bytes)[5] & 1) == 1);
+        assert([snapshot isEqualToData:retained]);
+        assert([reusing decodeBorrowedFrame:third].length == 10);
         deflateEnd(&stream);
 
         JpcStreamDecoder *fresh = [JpcStreamDecoder new];

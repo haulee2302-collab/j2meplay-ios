@@ -23,9 +23,19 @@ BOOL JpcSameDrawing(NSData *first, NSData *second) {
 @implementation JpcStreamDecoder {
     z_stream _stream;
     BOOL _initialized;
+    uint8_t *_scratch;
+    NSUInteger _scratchCapacity;
 }
 
 - (nullable NSData *)decodeFrame:(NSData *)frame {
+    return [self decodeFrame:frame borrowStorage:NO];
+}
+
+- (nullable NSData *)decodeBorrowedFrame:(NSData *)frame {
+    return [self decodeFrame:frame borrowStorage:YES];
+}
+
+- (nullable NSData *)decodeFrame:(NSData *)frame borrowStorage:(BOOL)borrowStorage {
     const uint8_t *bytes = frame.bytes;
     if (frame.length < 10 || bytes[0] != 'J' || bytes[1] != 'P' ||
         bytes[2] != 'C' || bytes[3] != '1') {
@@ -51,12 +61,24 @@ BOOL JpcSameDrawing(NSData *first, NSData *second) {
         _initialized = YES;
     }
 
-    // zlib writes every byte before the frame is returned. Avoid zero-filling
-    // the output and let immutable NSData take ownership of the allocation.
+    // Keep small frames off the per-packet allocation path. Large frames
+    // still release their storage when rendering finishes.
     const NSUInteger outputLength = (NSUInteger)size + 10;
-    uint8_t *destination = malloc(outputLength);
-    if (destination == NULL) {
-        return nil;
+    const BOOL useScratch = borrowStorage && outputLength <= 256 * 1024;
+    uint8_t *destination;
+    if (useScratch) {
+        if (_scratchCapacity < outputLength) {
+            NSUInteger capacity = _scratchCapacity == 0 ? 4096 : _scratchCapacity;
+            while (capacity < outputLength) capacity *= 2;
+            uint8_t *grown = realloc(_scratch, capacity);
+            if (grown == NULL) return nil;
+            _scratch = grown;
+            _scratchCapacity = capacity;
+        }
+        destination = _scratch;
+    } else {
+        destination = malloc(outputLength);
+        if (destination == NULL) return nil;
     }
     memcpy(destination, bytes, 10);
     destination[5] &= ~4;
@@ -79,29 +101,30 @@ BOOL JpcSameDrawing(NSData *first, NSData *second) {
         const uInt previousOut = _stream.avail_out;
         const int status = inflate(&_stream, Z_SYNC_FLUSH);
         if (status != Z_OK && status != Z_BUF_ERROR) {
-            free(destination);
+            if (!useScratch) free(destination);
             return nil;
         }
         if (checkingOverflow && _stream.avail_out == 0) {
-            free(destination);
+            if (!useScratch) free(destination);
             return nil;
         }
         if (_stream.avail_in == 0 && _stream.avail_out != 0) {
             break;
         }
         if (_stream.avail_in == previousIn && _stream.avail_out == previousOut) {
-            free(destination);
+            if (!useScratch) free(destination);
             return nil;
         }
     }
     if (!checkingOverflow) {
-        free(destination);
+        if (!useScratch) free(destination);
         return nil;
     }
-    return [NSData dataWithBytesNoCopy:destination length:outputLength freeWhenDone:YES];
+    return [NSData dataWithBytesNoCopy:destination length:outputLength freeWhenDone:!useScratch];
 }
 
 - (void)dealloc {
+    free(_scratch);
     if (_initialized) {
         inflateEnd(&_stream);
     }

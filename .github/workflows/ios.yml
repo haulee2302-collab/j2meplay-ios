@@ -3,7 +3,7 @@ name: Build iOS IPA (chưa ký)
 on:
   workflow_dispatch:
   push:
-    branches: [main, ios-build-121]
+    branches: [main, 'ios-build-*']
 
 jobs:
   build:

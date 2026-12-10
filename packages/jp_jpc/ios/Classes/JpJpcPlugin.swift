@@ -296,6 +296,8 @@ private final class MetalSession {
         if let cache = cache { CVMetalTextureCacheFlush(cache, 0) }
         screen = target
         scratch = nil
+        pooledUploadBytes -= availableUploads.reduce(0) { $0 + $1.width * $1.height * 4 }
+        availableUploads.removeAll(keepingCapacity: true)
         return (target, true)
     }
 
@@ -428,9 +430,11 @@ private final class MetalSession {
                   let discard = packet[1] as? Bool else {
                 throw JpcError.invalid("Invalid JPC1 packet")
             }
-            frame = try renderPacket(data.data, discard: discard,
-                                     present: present && index == packets.count - 1,
-                                     submission: submission)
+            frame = try autoreleasepool {
+                try renderPacket(data.data, discard: discard,
+                                 present: present && index == packets.count - 1,
+                                 submission: submission)
+            }
         }
         let output = frame
         guard let command = submission.command else {
@@ -452,7 +456,7 @@ private final class MetalSession {
 
     private func renderPacket(_ wire: Data, discard: Bool, present: Bool,
                               submission: MetalSubmission) throws -> EncodedFrame {
-        guard let data = decoder.decode(wire) else {
+        guard let data = decoder.decodeBorrowed(wire) else {
             throw JpcError.invalid("JPC1 deflate stream")
         }
         return try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
@@ -591,7 +595,7 @@ private final class MetalSession {
         }
         let result = try complete(batch, present: present)
         if repeatable && !firstDraw {
-            lastRepeatableFrame = data
+            lastRepeatableFrame = Data(bytes: bytes, count: data.count)
         } else if batch.hasScreenWrites || resourcesChanged {
             lastRepeatableFrame = nil
         }
