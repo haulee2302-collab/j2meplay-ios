@@ -28,7 +28,7 @@ jobs:
           binary="$(find build -type f -path '*/JpAot.framework/JpAot' -print -quit)"
           test -n "$binary"
           file "$binary"
-          lipo -verify_arch arm64 "$binary"
+          lipo "$binary" -verify_arch arm64
       - uses: actions/upload-artifact@v4
         with:
           name: JpAot-framework

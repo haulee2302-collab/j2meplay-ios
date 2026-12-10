@@ -28,7 +28,7 @@ jobs:
           gradle -p native/java-aot --no-daemon -Probovm.arch=arm64 -Probovm.os=ios -Probovm.skipSigning=true robovmInstall
           binary="$(find native/java-aot/build -type f -path '*/JpAot.framework/JpAot' -print -quit)"
           test -n "$binary"
-          lipo -verify_arch arm64 "$binary"
+          lipo "$binary" -verify_arch arm64
           framework="$(dirname "$binary")"
           test -f "$framework/Headers/JpAot.h"
           test -f "$framework/Modules/module.modulemap"
@@ -87,7 +87,7 @@ jobs:
         run: |
           AOT=build/ios/iphoneos/Runner.app/Frameworks/JpAot.framework/JpAot
           test -f "$AOT"
-          lipo -verify_arch arm64 "$AOT"
+          lipo "$AOT" -verify_arch arm64
           VERSION=$(sed -n "s/^version: //p" pubspec.yaml)
           APP_VERSION=${VERSION%%+*}
           BUILD_NUMBER=${VERSION#*+}
