@@ -137,6 +137,8 @@ class NetConn {
       return;
     }
     try {
+      // MIDlets resolve their own destinations through dart:io, independently
+      // of the app's API client and iOS WebViews.
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 20);
       _client = c;
       if (px != null && px.type == 'http') {

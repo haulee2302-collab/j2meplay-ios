@@ -40,20 +40,6 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" $P || true
           /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" $P || true
 
-      - name: Cho phép KPAH tải danh sách máy chủ qua HTTP
-        run: |
-          python3 - <<'PY'
-          import plistlib
-          from pathlib import Path
-
-          path = Path('ios/Runner/Info.plist')
-          settings = plistlib.loads(path.read_bytes())
-          ats = settings.setdefault('NSAppTransportSecurity', {})
-          domains = ats.setdefault('NSExceptionDomains', {})
-          domains.setdefault('teamobi.com', {})['NSExceptionAllowsInsecureHTTPLoads'] = True
-          path.write_bytes(plistlib.dumps(settings, sort_keys=False))
-          PY
-
       - name: Cấu hình Google Sign-In (nếu có GOOGLE_IOS_CLIENT_ID)
         env:
           GID: ${{ vars.GOOGLE_IOS_CLIENT_ID || '104863017124-fhfdvvsmfkni5nq9dim3o0a0fl0jqakl.apps.googleusercontent.com' }}
