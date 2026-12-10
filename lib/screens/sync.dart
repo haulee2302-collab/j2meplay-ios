@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -57,11 +58,16 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
   String? toastMsg;
   Timer? _toastT;
   List<Product> products = [];
+  final _keyboardFocus = FocusNode();
+  static const _keyboardBuffer = TextEditingValue(text: ' ', selection: TextSelection.collapsed(offset: 1));
+  final _keyboardInput = TextEditingController.fromValue(_keyboardBuffer);
+  bool _keyboardComposing = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _keyboardInput.addListener(_onKeyboardInput);
     tiles = [for (var i = 0; i < widget.rentals.length; i++) _Tile(widget.rentals[i], i, GameConnection(widget.rentals[i].id)..addListener(_tick))];
     for (final t in tiles) { t.conn.start(); }
     SharedPreferences.getInstance().then((p) {
@@ -90,6 +96,7 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
         changed = true;
       }
     }
+    if (_keyboardFocus.hasFocus && _keyboardTargets.isEmpty) _keyboardFocus.unfocus();
     if (changed) setState(() {});
   }
 
@@ -97,12 +104,15 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _toastT?.cancel();
+    _keyboardInput.dispose();
+    _keyboardFocus.dispose();
     for (final t in tiles) { t.conn.removeListener(_tick); t.conn.dispose(); }
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.paused) _keyboardFocus.unfocus();
     for (final t in tiles) {
       if (s == AppLifecycleState.paused) t.conn.pause();
       if (s == AppLifecycleState.resumed) t.conn.resume();
@@ -124,7 +134,52 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
     return list.isEmpty ? origin : list;
   }
 
-  late final MultiKeyTarget _mainTarget = MultiKeyTarget(() => _targets(mainId).map((t) => t.conn).toList());
+  List<_Tile> get _keyboardTargets {
+    final group = _targets(mainId);
+    return (group.isEmpty ? tiles : group).where((t) =>
+        t.conn.ready && !t.conn.jarBlocked && runtimeNativeKind(t.conn.runtime) == null).toList();
+  }
+
+  void _openIosKeyboard() {
+    if (_keyboardTargets.isEmpty) {
+      _toast('Hãy mở ô nhập trong game khi phiên đã kết nối');
+      return;
+    }
+    _keyboardComposing = false;
+    _keyboardInput.value = _keyboardBuffer;
+    _keyboardFocus.requestFocus();
+  }
+
+  void _onKeyboardInput() {
+    final value = _keyboardInput.value;
+    if (value.composing.isValid && !value.composing.isCollapsed) {
+      _keyboardComposing = true;
+      return;
+    }
+    if (value == _keyboardBuffer) {
+      _keyboardComposing = false;
+      return;
+    }
+    if (_keyboardFocus.hasFocus) {
+      final typed = value.text.startsWith(' ') ? value.text.substring(1) : value.text;
+      for (final target in _keyboardTargets) {
+        if (typed.isNotEmpty) {
+          target.conn.sendInputNow({'type': 'text', 'text': typed});
+        } else if (value.text.isEmpty && !_keyboardComposing) {
+          target.conn.key('BACKSPACE', 'down');
+          target.conn.key('BACKSPACE', 'up');
+        }
+      }
+    }
+    _keyboardComposing = false;
+    _keyboardInput.value = _keyboardBuffer;
+  }
+
+  late final MultiKeyTarget _mainTarget = MultiKeyTarget(() => _targets(mainId)
+      .where((t) => runtimeNativeKind(t.conn.runtime) == null)
+      .map((t) => t.conn).toList());
+  late final MultiKeyTarget _groupTarget = MultiKeyTarget(() => _keyboardTargets.map((t) => t.conn).toList());
+  final Map<String, List<_Tile>> _touchTargets = {};
 
   void _touch(_Tile t, String phase, Offset p, Size size) {
     final x = (p.dx / size.width).clamp(0.0, 1.0), y = (p.dy / size.height).clamp(0.0, 1.0);
@@ -132,11 +187,14 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
       if (!selected.contains(t.id)) { selected..clear()..add(t.id); activeId = ''; }
       if (t.id != mainId && !controlSmall) { setState(() {}); return; }
       activeId = t.id;
+      _touchTargets[t.id] = _targets(t.id)
+          .where((g) => runtimeNativeKind(g.conn.runtime) == null).toList();
       setState(() {});
-    } else if (t.id != mainId && !controlSmall) {
-      return;
     }
-    for (final g in _targets(t.id)) { g.conn.touch(phase, x, y); }
+    final recipients = phase == 'up' ? _touchTargets.remove(t.id) : _touchTargets[t.id];
+    for (final g in recipients ?? <_Tile>[]) {
+      g.conn.touch(phase, x, y);
+    }
   }
 
   void _makeMain(_Tile t) {
@@ -149,8 +207,7 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
   void _reload(_Tile t) { t.conn.reload(); }
 
   Future<void> _dialog(String kind, _Tile t) async {
-    final r = Rental(t.id, t.name, 'active', 0, null, null, null, t.w, t.h);
-    final msg = await showRentalAction(context, kind, r);
+    final msg = await showRentalAction(context, kind, t.rental);
     if (msg == null || !mounted) return;
     _toast(msg);
     if (kind == 'restart') t.conn.reload();
@@ -169,20 +226,22 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
   // ---------- màn hình một ô ----------
   Widget _screen(_Tile t, {bool main = false}) {
     final c = t.conn;
-    final live = c.hasLiveFrame && !c.statusError;
-    final rt = c.runtime;
-    final native = runtimeNativeKind(rt) != null;
     return AspectRatio(
       aspectRatio: t.w / (t.h < 1 ? 1 : t.h),
       child: LayoutBuilder(builder: (ctx, box) {
         final size = Size(box.maxWidth, box.maxHeight);
+        final uiScale = math.max(1.0, math.max(240 / math.max(1, size.width), 320 / math.max(1, size.height)));
         return ClipRRect(
           borderRadius: BorderRadius.circular(8),
           clipBehavior: Clip.antiAlias,
           child: Container(
             color: Jp.surface,
-            child: AnimatedBuilder(animation: c, builder: (_, __) => Stack(fit: StackFit.expand, children: [
-              if (c.hasFrame)
+            child: AnimatedBuilder(animation: c, builder: (_, __) {
+              final live = c.hasLiveFrame && !c.statusError;
+              final rt = c.runtime;
+              final nativeKind = runtimeNativeKind(rt);
+              return Stack(fit: StackFit.expand, children: [
+              if (c.hasFrame && nativeKind == null)
                 Listener(
                   behavior: HitTestBehavior.opaque,
                   onPointerDown: (e) => _touch(t, 'down', e.localPosition, size),
@@ -191,23 +250,43 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
                   onPointerCancel: (e) => _touch(t, 'up', e.localPosition, size),
                   child: GameFrameView(connection: c),
                 ),
-              if (main && native && rt != null && !c.jarBlocked) Positioned.fill(child: MidpOverlay(runtime: rt, conn: c, onError: (m) => _toast(m)))
-              else if (!live || native || c.noGame || c.jarBlocked)
+              if (nativeKind != null && rt != null && !c.jarBlocked && !c.noGame)
+                Positioned.fill(child: Listener(
+                  onPointerDown: (_) {
+                    if (!selected.contains(t.id) || activeId != t.id) {
+                      setState(() {
+                        if (!selected.contains(t.id)) selected..clear()..add(t.id);
+                        activeId = t.id;
+                      });
+                    }
+                  },
+                  child: FittedBox(
+                    fit: BoxFit.contain,
+                    child: SizedBox(
+                      width: size.width * uiScale,
+                      height: size.height * uiScale,
+                      child: MidpOverlay(
+                        key: ValueKey((t.id, nativeKind)),
+                        runtime: rt, conn: c, autofocus: false, onError: _toast,
+                      ),
+                    ),
+                  ),
+                ))
+              else if (!live || c.noGame || c.jarBlocked)
                 Container(
                   color: Jp.surface,
                   padding: const EdgeInsets.all(6),
                   alignment: Alignment.center,
                   child: c.jarBlocked
                       ? Text('JAR ghép đã bị chặn', textAlign: TextAlign.center, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Jp.danger))
-                      : native
-                          ? Text('Game đang mở form\nPhóng to để điền', textAlign: TextAlign.center, style: TextStyle(fontSize: 11, color: Jp.text))
-                          : c.noGame
+                      : c.noGame
                               ? Text('Chưa chạy game', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Jp.text))
                               : !c.statusError
                                   ? Transform.scale(scale: (m(size.shortestSide / 110, 0.35, 1.0)), child: const LoadingBoxes())
                                   : Text(c.statusText.isEmpty ? 'Lỗi kết nối' : c.statusText, maxLines: 3, textAlign: TextAlign.center, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Jp.danger)),
                 ),
-            ])),
+            ]);
+            }),
           ),
         );
       }),
@@ -231,6 +310,7 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
     final k = m(width / 150, 0.6, 1.0);
     const shadow = Shadow(color: Color(0xCC000000), offset: Offset(0, 1.5), blurRadius: 4);
     return Container(
+      key: ValueKey(t.id),
       width: width,
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
@@ -262,11 +342,12 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
 
   Widget _mainCard(_Tile t, double fullWidth, double maxH) {
     final ratio = t.w / (t.h < 1 ? 1 : t.h);
-    final avail = maxH - 12 - (mainKeypad ? 150 : 0);
-    final sw = (fullWidth - 50).clamp(60.0, (avail * ratio).clamp(60.0, 4000.0));
+    final showKeypad = mainKeypad && MediaQuery.viewInsetsOf(context).bottom == 0;
+    final avail = maxH - 12 - (showKeypad ? 150 : 0);
+    final sw = (fullWidth - 54).clamp(1.0, (avail * ratio).clamp(1.0, 4000.0));
     final width = sw + 6 + 4 + 44;
     _mcW = width;
-    _mcH = sw / ratio + 6 + (mainKeypad ? 150 : 0) + 8;
+    _mcH = sw / ratio + 6 + (showKeypad ? 150 : 0) + 8;
     _areaW = fullWidth + 10;
     _areaH = maxH + 12;
     Widget action(String k, JpIconData icon) => InkWell(
@@ -290,7 +371,7 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
               clipBehavior: Clip.antiAlias,
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 Padding(padding: const EdgeInsets.all(3), child: _screen(t, main: true)),
-                if (mainKeypad) ...[Divider(height: 1, color: Jp.line), Container(color: _panelBg, child: Keypad(_mainTarget))],
+                if (showKeypad) ...[Divider(height: 1, color: Jp.line), Container(color: _panelBg, child: Keypad(_mainTarget))],
               ]),
             ),
           ),
@@ -298,7 +379,10 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
             width: 44,
             decoration: BoxDecoration(color: Jp.surface, borderRadius: BorderRadius.circular(10), border: Border.all(color: Jp.lineStrong)),
             clipBehavior: Clip.antiAlias,
-            child: Column(mainAxisSize: MainAxisSize.min, children: [
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: maxH.clamp(1.0, 4000.0)),
+              child: SingleChildScrollView(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
               GestureDetector(
                 onPanUpdate: (d) => _dragMain(d.delta),
                 child: Container(
@@ -325,6 +409,8 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
               action('proxy', JpIcons.toolGlobe),
               action('keyboard', JpIcons.toolKeyboard),
             ]),
+              ),
+            ),
           ),
         ]),
     );
@@ -459,8 +545,27 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
                   Text('Xem tất cả', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: _navy)),
                   Text('${tiles.length} thiết bị · đã chọn ${selected.length}', maxLines: 1, style: TextStyle(fontSize: 11, color: _mutedC)),
                 ])),
-                if (controlSmall) IconButton(onPressed: () => setState(() => groupPad = !groupPad), icon: JpIcon(JpIcons.toolKeyboard, color: groupPad ? Jp.primary : _navy)),
-                IconButton(onPressed: () => setState(() => sidebar = !sidebar), icon: JpIcon(JpIcons.tune, color: _navy)),
+                SizedBox(width: 1, height: 1, child: IgnorePointer(child: ExcludeSemantics(child: Opacity(
+                  opacity: 0,
+                  child: TextField(
+                    controller: _keyboardInput,
+                    focusNode: _keyboardFocus,
+                    decoration: null,
+                    textInputAction: TextInputAction.done,
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    smartDashesType: SmartDashesType.disabled,
+                    smartQuotesType: SmartQuotesType.disabled,
+                    onTapOutside: (_) {},
+                    onSubmitted: (_) => _keyboardFocus.unfocus(),
+                  ),
+                )))),
+                IconButton(tooltip: 'Bàn phím iOS', onPressed: _openIosKeyboard, icon: const Icon(Icons.keyboard_alt_outlined)),
+                if (controlSmall) IconButton(tooltip: 'Bàn phím J2ME', onPressed: () => setState(() => groupPad = !groupPad), icon: JpIcon(JpIcons.toolKeyboard, color: groupPad ? Jp.primary : _navy)),
+                IconButton(onPressed: () {
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  setState(() => sidebar = !sidebar);
+                }, icon: JpIcon(JpIcons.tune, color: _navy)),
               ]),
             ),
             const Divider(height: 1, color: Color(0xFFDBE7F3)),
@@ -474,9 +579,9 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
                 ])),
               ),
             ),
-            if (groupPad && mainId.isEmpty && controlSmall) ...[
+            if (groupPad && mainId.isEmpty && controlSmall && MediaQuery.viewInsetsOf(context).bottom == 0) ...[
               Divider(height: 1, color: Jp.line),
-              Container(color: _panelBg, child: Keypad(_mainTarget)),
+              Container(color: _panelBg, child: Keypad(_groupTarget)),
             ],
             SizedBox(height: MediaQuery.of(context).padding.bottom),
           ]),
@@ -485,7 +590,10 @@ class _SyncScreenState extends State<SyncScreen> with WidgetsBindingObserver {
               child: SafeArea(
                 child: Align(
                   alignment: Alignment.center,
-                  child: Transform.translate(offset: floatDelta, child: _mainCard(mainTile.first, screenW - 10, MediaQuery.of(context).size.height - topInset(context) - 70 - MediaQuery.of(context).padding.bottom)),
+                  child: LayoutBuilder(builder: (context, bounds) => Transform.translate(
+                    offset: MediaQuery.viewInsetsOf(context).bottom > 0 ? Offset.zero : floatDelta,
+                    child: _mainCard(mainTile.first, bounds.maxWidth - 10, bounds.maxHeight - 12),
+                  )),
                 ),
               ),
             ),

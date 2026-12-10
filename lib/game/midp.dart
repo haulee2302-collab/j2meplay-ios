@@ -68,7 +68,8 @@ class MidpOverlay extends StatefulWidget {
   final Map<String, dynamic> runtime;
   final GameConnection conn;
   final void Function(String) onError;
-  const MidpOverlay({super.key, required this.runtime, required this.conn, required this.onError});
+  final bool autofocus;
+  const MidpOverlay({super.key, required this.runtime, required this.conn, required this.onError, this.autofocus = true});
   @override
   State<MidpOverlay> createState() => _MidpOverlayState();
 }
@@ -108,7 +109,7 @@ class _MidpOverlayState extends State<MidpOverlay> {
         ),
         Expanded(
           child: editor != null
-              ? _EditorView(editor, busy, widget.conn, act)
+              ? _EditorView(editor, busy, widget.conn, act, widget.autofocus)
               : form != null
                   ? _FormView(form, busy, widget.conn, act)
                   : _ListView(list ?? {}, busy, widget.conn, act),
@@ -180,7 +181,8 @@ class _EditorView extends StatefulWidget {
   final bool busy;
   final GameConnection conn;
   final _Act act;
-  const _EditorView(this.editor, this.busy, this.conn, this.act);
+  final bool autofocus;
+  const _EditorView(this.editor, this.busy, this.conn, this.act, this.autofocus);
   @override
   State<_EditorView> createState() => _EditorViewState();
 }
@@ -209,6 +211,13 @@ class _EditorViewState extends State<_EditorView> {
     if (_int(old.editor['id']) != _int(widget.editor['id'])) {
       c.dispose();
       _init();
+    } else {
+      final oldValue = '${old.editor['value'] ?? ''}';
+      final value = '${widget.editor['value'] ?? ''}';
+      if (value != oldValue && c.text == oldValue && c.value.composing.isCollapsed) {
+        final next = value.length > maxSize ? value.substring(0, maxSize) : value;
+        c.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+      }
     }
   }
 
@@ -226,12 +235,12 @@ class _EditorViewState extends State<_EditorView> {
     final ok = '${e['okLabel'] ?? ''}'.isEmpty ? 'OK' : '${e['okLabel']}';
     return Column(children: [
       Expanded(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(14),
           child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
             TextField(
               controller: c,
-              autofocus: true,
+              autofocus: widget.autofocus,
               obscureText: password,
               maxLines: password ? 1 : 6,
               minLines: password ? 1 : 4,
@@ -289,7 +298,10 @@ class _FormViewState extends State<_FormView> {
 
   List get items => (widget.form['items'] as List?) ?? const [];
 
-  String _signature() => '${widget.form['id']}|${jsonEncode(items)}';
+  String _signature() => '${widget.form['id']}|${jsonEncode([
+    for (final item in items)
+      if (item is Map) [item['index'], item['type'], item['label'], item['constraints'], item['maxSize'], item['options'], item['choiceType'], item['maxValue']]
+  ])}';
 
   @override
   void initState() {
@@ -307,6 +319,25 @@ class _FormViewState extends State<_FormView> {
       texts.clear();
       choices.clear();
       gauges.clear();
+      return;
+    }
+    final oldItems = {
+      for (final item in (old.form['items'] as List? ?? const []))
+        if (item is Map) _int(item['index']): item,
+    };
+    for (final item in items) {
+      if (item is! Map) continue;
+      final index = _int(item['index']);
+      final previous = oldItems[index];
+      final ctl = texts[index];
+      if (ctl == null || previous == null) continue;
+      final oldValue = '${previous['value'] ?? ''}';
+      final value = '${item['value'] ?? ''}';
+      if (value != oldValue && ctl.text == oldValue && ctl.value.composing.isCollapsed) {
+        final max = _int(item['maxSize'], 256).clamp(1, 4096);
+        final next = value.length > max ? value.substring(0, max) : value;
+        ctl.value = TextEditingValue(text: next, selection: TextSelection.collapsed(offset: next.length));
+      }
     }
   }
 

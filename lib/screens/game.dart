@@ -170,11 +170,12 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _action(String kind) async {
-    final r = Rental(rental.id, rental.deviceName, 'active', rental.endsAt, null, null, null, conn.frameW, conn.frameH);
+    final r = rental;
     final msg = await showRentalAction(context, kind, r);
     if (msg == null || !mounted) return;
     _toast(msg);
     if (kind != 'proxy' && kind != 'name') conn.reload();
+    await _refreshRental();
   }
 
   Future<void> _extend() async {
@@ -332,6 +333,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
                       _toolItem('Đổi kích thước', JpIcons.screen, () => _action('screen-size')),
                       _toolItem('Gia hạn', JpIcons.clock, _extend),
                       _toolItem(rental.autoRenew ? 'Tắt gia hạn tự động' : 'Bật gia hạn tự động', rental.autoRenew ? JpIcons.toggleOn : JpIcons.toggleOff, _autoRenew),
+                      if (rental.status == 'active') _toolItem('Xóa dữ liệu', JpIcons.trash, () => _action('clear-data'), danger: true),
                       _toolItem('Tắt J2ME', JpIcons.power, () => _action('power-off'), danger: true),
                     ])),
                   )),

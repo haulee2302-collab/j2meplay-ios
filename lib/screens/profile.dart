@@ -185,7 +185,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     final statusLabel = u == null ? '—' : (st == 'active' ? 'Đang hoạt động' : ['locked', 'banned', 'disabled'].contains(st) ? 'Bị khóa' : st);
     final balance = _n(u?['balance'] ?? Api.instance.user?.balance);
 
-    final titles = {'info': 'Thông tin tài khoản', 'security': 'Bảo mật & truy cập', 'tx': 'Lịch sử giao dịch', 'contact': 'Liên hệ'};
+    final titles = {'info': 'Thông tin tài khoản', 'security': 'Bảo mật & truy cập', 'tx': 'Lịch sử hoạt động', 'contact': 'Liên hệ'};
     final children = <Widget>[
       if (page == 'contact')
         _head('HỖ TRỢ', 'Liên hệ', 'Liên hệ J2ME Play để được hỗ trợ tài khoản, nạp tiền, phiên giả lập JAR và dịch vụ J2ME cloud.')
@@ -237,7 +237,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             const SizedBox(height: 8),
             _menuItem('security', JpIcons.lock, 'Bảo mật & truy cập'),
             const SizedBox(height: 8),
-            _menuItem('tx', JpIcons.wallet, 'Lịch sử giao dịch'),
+            _menuItem('tx', JpIcons.wallet, 'Lịch sử hoạt động'),
             const SizedBox(height: 8),
             _menuItem('contact', JpIcons.navContact, 'Liên hệ hỗ trợ'),
             const SizedBox(height: 8),
@@ -272,7 +272,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           ])),
         ]),
       if (page == 'tx')
-        _section('Lịch sử giao dịch', '30 giao dịch gần nhất của ví', [
+        _section('Lịch sử hoạt động', '30 giao dịch gần nhất của ví', [
           if (txs.isEmpty) Text('Chưa có giao dịch.', style: TextStyle(fontSize: 13, color: Jp.muted)),
           for (var i = 0; i < txs.length; i++) ...[
             if (i > 0) Divider(height: 1, color: Jp.line),

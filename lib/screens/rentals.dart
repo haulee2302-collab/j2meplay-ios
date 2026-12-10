@@ -30,6 +30,28 @@ class _RentalsScreenState extends State<RentalsScreen> {
   int _shotRun = 0;
   final ScrollController _scroll = ScrollController();
   bool headerGone = false;
+  final _viewActionsKey = GlobalKey();
+  final _viewportKey = GlobalKey();
+  final Set<String> selected = {};
+  double? _actionsEndOffset;
+
+  void _updateViewActions() {
+    if (!mounted || !_scroll.hasClients) return;
+    final actions = _viewActionsKey.currentContext?.findRenderObject() as RenderBox?;
+    final viewport = _viewportKey.currentContext?.findRenderObject() as RenderBox?;
+    if (actions != null && viewport != null && actions.hasSize && viewport.hasSize) {
+      _actionsEndOffset = _scroll.offset +
+          actions.localToGlobal(Offset(0, actions.size.height)).dy -
+          viewport.localToGlobal(Offset.zero).dy;
+    }
+    if (rentals.isEmpty) _actionsEndOffset = null;
+    final gone = _actionsEndOffset != null && _scroll.offset >= _actionsEndOffset!;
+    if (gone != headerGone) setState(() => headerGone = gone);
+  }
+
+  void _openSync(List<Rental> items) {
+    if (items.isNotEmpty) Navigator.push(context, MaterialPageRoute(builder: (_) => SyncScreen(rentals: items)));
+  }
 
   String get _name => (user?.name.isNotEmpty == true ? user!.name : (user?.email ?? 'Bạn'));
   String get _initial => _name.trim().isEmpty ? '?' : _name.trim().characters.first.toUpperCase();
@@ -40,8 +62,7 @@ class _RentalsScreenState extends State<RentalsScreen> {
     load();
     _timer = Timer.periodic(const Duration(seconds: 30), (_) => load(silent: true));
     _scroll.addListener(() {
-      final g = _scroll.offset > 300;
-      if (g != headerGone) setState(() => headerGone = g);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _updateViewActions());
     });
   }
 
@@ -78,6 +99,7 @@ class _RentalsScreenState extends State<RentalsScreen> {
   void _pruneShots() {
     final ids = rentals.where((r) => r.viewable).map((r) => r.id).toSet();
     shots.removeWhere((id, _) => !ids.contains(id));
+    selected.removeWhere((id) => !ids.contains(id));
   }
 
   void _scheduleExpiry() {
@@ -166,7 +188,8 @@ class _RentalsScreenState extends State<RentalsScreen> {
     final tl = box.localToGlobal(Offset.zero, ancestor: overlay);
     final size = overlay.size;
     const menuW = 190.0;
-    final menuH = (off ? 4 : 7) * 42.0 + 16;
+    final canClear = r.status == 'active' || r.status == 'powered_off';
+    final menuH = ((off ? 4 : 7) + (canClear ? 1 : 0)) * 42.0 + 16;
     var left = tl.dx + box.size.width + 12 - menuW;
     left = left.clamp(6.0, size.width - menuW - 6);
     final below = tl.dy + box.size.height + 6;
@@ -203,6 +226,7 @@ class _RentalsScreenState extends State<RentalsScreen> {
         item('auto-renew', r.autoRenew ? JpIcons.toggleOn : JpIcons.toggleOff, r.autoRenew ? 'Tắt gia hạn tự động' : 'Bật gia hạn tự động'),
         item('name', JpIcons.edit, 'Đổi tên máy'),
         if (!off) item('power-off', JpIcons.power, 'Tắt J2ME', danger: true),
+        if (canClear) item('clear-data', JpIcons.trash, 'Xóa dữ liệu', danger: true),
       ],
     );
     if (v == null || !mounted) return;
@@ -231,11 +255,13 @@ class _RentalsScreenState extends State<RentalsScreen> {
   @override
   Widget build(BuildContext context) {
     final viewable = rentals.where((r) => r.viewable).toList();
+    final chosen = viewable.where((r) => selected.contains(r.id)).toList();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateViewActions());
     final cardW = (MediaQuery.of(context).size.width - 34) / 2;
     final extent = cardW * 3 / 4 + 98;
     return RefreshIndicator(
       onRefresh: load,
-      child: Stack(children: [
+      child: Stack(key: _viewportKey, children: [
         ListView(controller: _scroll, padding: EdgeInsets.zero, children: [
           HeroHeader(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -284,11 +310,11 @@ class _RentalsScreenState extends State<RentalsScreen> {
           if (rentals.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
-              child: SizedBox(
-                width: double.infinity,
-                child: PrimaryButton('Xem tất cả (${viewable.length})', viewable.isEmpty ? null : () => Navigator.push(context, MaterialPageRoute(builder: (_) => SyncScreen(rentals: viewable))),
-                    icon: JpIcons.syncIcon, height: 30, fontSize: 12),
-              ),
+              child: Row(key: _viewActionsKey, children: [
+                Expanded(child: _viewButton('Xem đã chọn (${chosen.length})', chosen, primary: false)),
+                const SizedBox(width: 8),
+                Expanded(child: _viewButton('Xem tất cả (${viewable.length})', viewable, primary: true)),
+              ]),
             ),
           if (loading && rentals.isEmpty) const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator(color: Jp.primary)))
           else if (error != null) Padding(padding: const EdgeInsets.all(20), child: Text(error!, style: const TextStyle(color: Jp.danger)))
@@ -304,20 +330,40 @@ class _RentalsScreenState extends State<RentalsScreen> {
               itemBuilder: (c, i) => _card(rentals[i]),
             ),
           ),
-          const SizedBox(height: 80),
+          const SizedBox(height: 100),
         ]),
         if (viewable.isNotEmpty && headerGone)
           Positioned(
             right: 16,
             bottom: 18,
+            width: 145,
             child: Material(
               elevation: 8,
               borderRadius: BorderRadius.circular(8),
-              child: PrimaryButton('Xem tất cả (${viewable.length})', () => Navigator.push(context, MaterialPageRoute(builder: (_) => SyncScreen(rentals: viewable))), icon: JpIcons.syncIcon, height: 44, fontSize: 13),
+              color: Jp.surface,
+              child: Padding(padding: const EdgeInsets.all(4), child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                _viewButton('Xem đã chọn (${chosen.length})', chosen, primary: false, compact: true),
+                const SizedBox(height: 3),
+                _viewButton('Xem tất cả (${viewable.length})', viewable, primary: true, compact: true),
+              ])),
             ),
           ),
       ]),
     );
+  }
+
+  Widget _viewButton(String label, List<Rental> items, {required bool primary, bool compact = false}) {
+    final style = ButtonStyle(
+      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: compact ? 4 : 6)),
+      minimumSize: WidgetStatePropertyAll(Size(0, compact ? 26 : 36)),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: WidgetStatePropertyAll(TextStyle(fontSize: compact ? 10 : 12, fontWeight: FontWeight.w600)),
+    );
+    final action = items.isEmpty ? null : () => _openSync(items);
+    final child = Text(label, maxLines: 1, overflow: TextOverflow.ellipsis);
+    return primary
+        ? FilledButton(onPressed: action, style: style, child: child)
+        : OutlinedButton(onPressed: action, style: style, child: child);
   }
 
   Widget _empty() => Container(
@@ -367,6 +413,15 @@ class _RentalsScreenState extends State<RentalsScreen> {
               else Center(child: Opacity(opacity: off || expired ? 0.35 : 0.85, child: FractionallySizedBox(widthFactor: 0.7, child: Image.asset('assets/jp_logo.png', fit: BoxFit.fitWidth)))),
               if (off || expired) Container(color: Colors.black.withOpacity(0.35)),
               Positioned(top: 6, left: 6, child: StatusPill(label, color, white: true)),
+              if (r.viewable)
+                Positioned(top: 4, right: 4, child: Material(
+                  color: Jp.surface,
+                  borderRadius: BorderRadius.circular(6),
+                  child: InkWell(
+                    onTap: () => setState(() { if (!selected.remove(r.id)) selected.add(r.id); }),
+                    child: Padding(padding: const EdgeInsets.all(5), child: JpIcon(selected.contains(r.id) ? JpIcons.boxOn : JpIcons.boxOff, size: 20, color: Jp.primary)),
+                  ),
+                )),
               if (busyId == r.id) const Center(child: SizedBox(width: 28, height: 28, child: CircularProgressIndicator(strokeWidth: 3, color: Colors.white))),
             ]),
           ),

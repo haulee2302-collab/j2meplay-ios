@@ -112,7 +112,7 @@ class _ActionDialogState extends State<_ActionDialog> {
   @override
   Widget build(BuildContext context) {
     final k = widget.kind, r = widget.r, id = _id(r);
-    final title = {'name': 'Đổi tên máy', 'screen-size': 'Đổi kích thước', 'proxy': 'Proxy', 'restart': 'Khởi động lại?'}[k] ?? 'Tắt J2ME?';
+    final title = {'name': 'Đổi tên máy', 'screen-size': 'Đổi kích thước', 'proxy': 'Proxy', 'restart': 'Khởi động lại?', 'clear-data': 'Xóa dữ liệu?'}[k] ?? 'Tắt J2ME?';
     Widget body;
     switch (k) {
       case 'name':
@@ -170,6 +170,9 @@ class _ActionDialogState extends State<_ActionDialog> {
           ],
         ]);
         break;
+      case 'clear-data':
+        body = Text('Xóa vĩnh viễn dữ liệu game đã lưu trên ${r.deviceName}, gồm thông tin đăng nhập, cấu hình và tiến trình cục bộ. ${r.poweredOff ? 'Máy J2ME sẽ vẫn tắt.' : 'Game sẽ tự mở lại.'}', style: TextStyle(color: Jp.muted, fontSize: 14));
+        break;
       case 'restart':
         body = Text('${r.deviceName} sẽ khởi động lại, game đang chạy sẽ mở lại từ đầu. Thời gian thuê không thay đổi.', style: TextStyle(color: Jp.muted, fontSize: 14));
         break;
@@ -187,6 +190,7 @@ class _ActionDialogState extends State<_ActionDialog> {
         case 'proxy':
           send('/api/site/rentals/$id/proxy', {'enabled': proxyOn, 'type': proxyType, 'address': proxy.text.trim()}, 'Đã lưu proxy');
           break;
+        case 'clear-data': send('/api/site/rentals/$id/clear-data', {}, 'Đang xóa dữ liệu game…'); break;
         case 'restart': send('/api/site/rentals/$id/restart', {}, 'Đang khởi động lại ${r.deviceName}…'); break;
         default: send('/api/site/rentals/$id/power-off', {}, 'Đang tắt ${r.deviceName}…');
       }
@@ -197,11 +201,11 @@ class _ActionDialogState extends State<_ActionDialog> {
         body,
         if (err != null) Padding(padding: const EdgeInsets.only(top: 12), child: MessageBanner(err!)),
       ]),
-      {'power-off': 'Tắt máy', 'restart': 'Khởi động lại'}[k] ?? 'Lưu',
+      {'power-off': 'Tắt máy', 'restart': 'Khởi động lại', 'clear-data': 'Xóa dữ liệu'}[k] ?? 'Lưu',
       canSave ? go : null,
       () => Navigator.pop(context),
       sending: sending,
-      danger: k == 'power-off',
+      danger: k == 'power-off' || k == 'clear-data',
     );
   }
 }

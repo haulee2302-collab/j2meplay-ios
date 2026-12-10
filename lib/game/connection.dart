@@ -41,10 +41,29 @@ abstract class KeyTarget {
 class MultiKeyTarget implements KeyTarget {
   final List<KeyTarget> Function() targets;
   MultiKeyTarget(this.targets);
+  final Map<String, List<KeyTarget>> _heldTargets = {};
   @override
-  bool key(String key, String phase) => targets().map((t) => t.key(key, phase)).any((b) => b);
+  bool key(String key, String phase) {
+    var sent = false;
+    final recipients = phase == 'down'
+        ? _heldTargets.putIfAbsent(key, () => List.of(targets()))
+        : phase == 'up'
+            ? _heldTargets.remove(key) ?? <KeyTarget>[]
+            : _heldTargets[key] ?? targets();
+    for (final target in recipients) {
+      if (target.key(key, phase)) sent = true;
+    }
+    return sent;
+  }
+
   @override
-  bool sendInputNow(Map<String, dynamic> payload) => targets().map((t) => t.sendInputNow(Map<String, dynamic>.from(payload))).any((b) => b);
+  bool sendInputNow(Map<String, dynamic> payload) {
+    var sent = false;
+    for (final target in targets()) {
+      if (target.sendInputNow(Map<String, dynamic>.from(payload))) sent = true;
+    }
+    return sent;
+  }
 }
 
 class GameConnection extends ChangeNotifier implements KeyTarget {
