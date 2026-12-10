@@ -3,7 +3,7 @@ name: Build iOS IPA (chưa ký)
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, ios-build-121]
 
 jobs:
   build:
@@ -20,19 +20,19 @@ jobs:
       - name: Tạo khung iOS nếu chưa có
         run: |
           if [ ! -d ios ]; then
-            flutter create --platforms=ios --org com.j2meplay --project-name j2meplay .
+            flutter create --empty --platforms=ios --org com.j2meplay --project-name j2meplay .
           fi
 
       - name: Sao chép lõi C (native/jvmcore) vào plugin jvmcore
         run: |
           mkdir -p packages/jvmcore/ios/Classes
-          cp native/jvmcore/jvm.c native/jvmcore/natives.c native/jvmcore/io.c native/jvmcore/midp.c native/jvmcore/png.c native/jvmcore/misc.c native/jvmcore/ui.inc native/jvmcore/net.inc native/jvmcore/timer.inc native/jvmcore/sock.inc native/jvmcore/jvm.h packages/jvmcore/ios/Classes/
+          cp native/jvmcore/jvm.c native/jvmcore/natives.c native/jvmcore/io.c native/jvmcore/midp.c native/jvmcore/png.c native/jvmcore/misc.c native/jvmcore/jvm.h packages/jvmcore/ios/Classes/
           ls packages/jvmcore/ios/Classes
 
       - run: flutter pub get
 
       - name: Icon + tên app
-        run: ./tool/make_icons.sh
+        run: bash tool/make_icons.sh
 
       - name: Cho phép chạy nền (audio) để game chạy ẩn khi mở app khác
         run: |
@@ -54,19 +54,31 @@ jobs:
             /usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string $REV" $P || true
           fi
 
+      - name: Kiểm tra giải nén JPC1 native
+        run: |
+          xcrun clang -fobjc-arc -framework Foundation -lz tool/jpc_stream_check.m packages/jp_jpc/ios/Classes/JpcStreamDecoder.m -o "$RUNNER_TEMP/jpc_stream_check"
+          "$RUNNER_TEMP/jpc_stream_check"
+
       - name: Phân tích Dart
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings 2>&1 | grep -E "error|Analyzing|issues" | head -60 || true
+        run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
       - name: Build (không ký)
         run: flutter build ios --release --no-codesign --dart-define=GOOGLE_IOS_CLIENT_ID=${{ vars.GOOGLE_IOS_CLIENT_ID || '104863017124-fhfdvvsmfkni5nq9dim3o0a0fl0jqakl.apps.googleusercontent.com' }}
 
       - name: Đóng gói IPA chưa ký
         run: |
+          VERSION=$(sed -n "s/^version: //p" pubspec.yaml)
+          APP_VERSION=${VERSION%%+*}
+          BUILD_NUMBER=${VERSION#*+}
+          PLIST=build/ios/iphoneos/Runner.app/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$PLIST")" = "$APP_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$PLIST")" = "$BUILD_NUMBER"
           mkdir -p Payload
           cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
-          zip -qr J2MEPlay-unsigned.ipa Payload
+          zip -qr "J2MEPlay-v${APP_VERSION}-build${BUILD_NUMBER}-unsigned.ipa" Payload
 
       - uses: actions/upload-artifact@v4
         with:
           name: J2MEPlay-unsigned-ipa
-          path: J2MEPlay-unsigned.ipa
+          path: J2MEPlay-v*-unsigned.ipa
+          if-no-files-found: error

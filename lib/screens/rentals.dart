@@ -26,6 +26,7 @@ class _RentalsScreenState extends State<RentalsScreen> {
   String? busyId;
   User? user = Api.instance.user;
   Timer? _timer;
+  Timer? _expiryTimer;
   int _shotRun = 0;
   final ScrollController _scroll = ScrollController();
   bool headerGone = false;
@@ -47,6 +48,7 @@ class _RentalsScreenState extends State<RentalsScreen> {
   @override
   void dispose() {
     _timer?.cancel();
+    _expiryTimer?.cancel();
     _scroll.dispose();
     super.dispose();
   }
@@ -56,7 +58,14 @@ class _RentalsScreenState extends State<RentalsScreen> {
       final u = await Api.instance.me();
       final r = await Api.instance.rentals();
       if (!mounted) return;
-      setState(() { user = u; rentals = r; loading = false; error = null; });
+      setState(() {
+        user = u;
+        rentals = r.where((r) => r.hasTime).toList();
+        _pruneShots();
+        loading = false;
+        error = null;
+      });
+      _scheduleExpiry();
       if (products.isEmpty) Api.instance.products().then((p) { if (mounted) setState(() => products = p); }).catchError((_) {});
       _loadShots();
     } on ApiError catch (e) {
@@ -66,6 +75,26 @@ class _RentalsScreenState extends State<RentalsScreen> {
     }
   }
 
+  void _pruneShots() {
+    final ids = rentals.where((r) => r.viewable).map((r) => r.id).toSet();
+    shots.removeWhere((id, _) => !ids.contains(id));
+  }
+
+  void _scheduleExpiry() {
+    _expiryTimer?.cancel();
+    if (rentals.isEmpty) return;
+    final next = rentals.map((r) => r.endsMs).reduce((a, b) => a < b ? a : b);
+    final delay = next - DateTime.now().millisecondsSinceEpoch;
+    _expiryTimer = Timer(Duration(milliseconds: delay > 0 ? delay : 1), () {
+      if (!mounted) return;
+      setState(() {
+        rentals = rentals.where((r) => r.hasTime).toList();
+        _pruneShots();
+      });
+      _scheduleExpiry();
+    });
+  }
+
   /// Ảnh màn hình thật của từng máy (tải lần lượt để không dồn yêu cầu).
   Future<void> _loadShots() async {
     final run = ++_shotRun;
@@ -73,7 +102,10 @@ class _RentalsScreenState extends State<RentalsScreen> {
       if (run != _shotRun || !mounted) return;
       if (!r.viewable || (r.status != 'active' && r.status != 'launch_error')) continue;
       final b = await Api.instance.screenShot(r.id);
-      if (b != null && mounted && run == _shotRun) setState(() => shots[r.id] = Uint8List.fromList(b));
+      if (b != null && mounted && run == _shotRun &&
+          rentals.any((current) => current.id == r.id && current.viewable)) {
+        setState(() => shots[r.id] = Uint8List.fromList(b));
+      }
     }
   }
 
@@ -227,7 +259,7 @@ class _RentalsScreenState extends State<RentalsScreen> {
                       Text('Số dư', style: TextStyle(color: Colors.white.withOpacity(0.8), fontSize: 13)),
                     ]),
                     Text(money(user?.balance ?? 0), style: const TextStyle(color: Colors.white, fontSize: 30, fontWeight: FontWeight.w700)),
-                    Text('${rentals.where((r) => !r.expired).length} phiên đang thuê', style: const TextStyle(color: Jp.highlight, fontSize: 13, fontWeight: FontWeight.w600)),
+                    Text('${rentals.length} phiên đang thuê', style: const TextStyle(color: Jp.highlight, fontSize: 13, fontWeight: FontWeight.w600)),
                   ])),
                   PrimaryButton('Thuê phiên', openRent, icon: JpIcons.add, container: Colors.white, content: Jp.primary, height: 44, fontSize: 14),
                 ]),

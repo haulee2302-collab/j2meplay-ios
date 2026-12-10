@@ -23,16 +23,14 @@ class Rental {
   final String? machineStatus, productName, connectionStatus;
   final bool autoRenew;
   final String deviceCode;
-  /// Proxy: 'manual' = proxy riêng của người thuê (Bật); khác = Tắt (hệ thống tự chọn proxy, IP server cũng là một proxy).
-  final String proxyMode, proxyIp, proxyType;
-  Rental(this.id, this.deviceName, this.status, this.endsAt, this.machineStatus, this.productName, this.connectionStatus, this.screenWidth, this.screenHeight,
-      [this.autoRenew = false, this.deviceCode = '', this.proxyMode = '', this.proxyIp = '', this.proxyType = 'socks5']);
-  bool get proxyManual => proxyMode == 'manual';
+  Rental(this.id, this.deviceName, this.status, this.endsAt, this.machineStatus, this.productName, this.connectionStatus, this.screenWidth, this.screenHeight, [this.autoRenew = false, this.deviceCode = '']);
 
   int get endsMs => endsAt <= 0 ? 0 : (endsAt < 100000000000 ? endsAt * 1000 : endsAt);
   bool get expired => endsMs > 0 && endsMs <= DateTime.now().millisecondsSinceEpoch;
+  bool get hasTime => endsMs > DateTime.now().millisecondsSinceEpoch &&
+      !const {'expired', 'stopped', 'provision_failed'}.contains(status);
   bool get poweredOff => status == 'powered_off';
-  bool get viewable => !expired && !poweredOff;
+  bool get viewable => hasTime && !poweredOff;
   factory Rental.from(Map<String, dynamic> o) {
     final screen = o['screen'] as Map<String, dynamic>?;
     int n(dynamic v) => v is num ? v.toInt() : int.tryParse('$v') ?? 0;
@@ -48,9 +46,6 @@ class Rental {
       n(screen?['height']),
       (o['autoRenew'] is Map) && (o['autoRenew'] as Map)['enabled'] == true,
       '${o['deviceCode'] ?? ''}',
-      '${(o['proxy'] is Map ? (o['proxy'] as Map)['mode'] : '') ?? ''}',
-      '${(o['proxy'] is Map ? (o['proxy'] as Map)['ip'] : '') ?? ''}',
-      '${(o['proxy'] is Map ? (o['proxy'] as Map)['type'] : '') ?? ''}' == 'http' ? 'http' : 'socks5',
     );
   }
 }

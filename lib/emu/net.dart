@@ -13,6 +13,8 @@ class NetConn {
   final StreamIn input = StreamIn(Uint8List(0))..live = true;
   final StreamOut output = StreamOut();
   Socket? sock;
+  HttpClient? _client;
+  void Function()? onClosed;
   bool connected = false, failed = false, closed = false;
   String? err;
   bool isHttp = false;
@@ -33,6 +35,7 @@ class NetConn {
   bool _handshaking = true;
 
   void _onData(Uint8List d) {
+    if (closed) return;
     if (_handshaking) {
       _hs.add(d);
       final w = _wait;
@@ -44,6 +47,7 @@ class NetConn {
 
   Future<Uint8List> _take(int n) async {
     while (_hs.length < n) {
+      if (closed) throw StateError('Kết nối đã đóng');
       _wait = Completer<void>();
       await _wait!.future.timeout(const Duration(seconds: 20));
     }
@@ -55,15 +59,17 @@ class NetConn {
   Future<void> connect(String host, int port, LocalProxy? px) async {
     try {
       final s = await Socket.connect(px?.host ?? host, px?.port ?? port, timeout: const Duration(seconds: 20));
+      if (closed) {
+        s.destroy();
+        return;
+      }
       s.setOption(SocketOption.tcpNoDelay, true);
       sock = s;
       s.listen(_onData, onDone: () {
-        input.closed = true;
-        closed = true;
+        close();
       }, onError: (e) {
         input.error = '$e';
-        input.closed = true;
-        closed = true;
+        close();
       }, cancelOnError: true);
       if (px != null) {
         if (px.type == 'socks5') {
@@ -103,6 +109,7 @@ class NetConn {
           if (!line.contains(' 200')) throw 'Proxy HTTP: $line';
         }
       }
+      if (closed) return;
       _handshaking = false;
       final rest = _hs.takeBytes();
       if (rest.isNotEmpty) input.add(rest);
@@ -113,16 +120,16 @@ class NetConn {
     } catch (e) {
       failed = true;
       err = '$e';
-      input.closed = true;
-      closed = true;
-      try { sock?.destroy(); } catch (_) {}
+      close();
     }
   }
 
   Future<void> runHttp(LocalProxy? px) async {
     httpStarted = true;
+    if (closed) { httpDone = true; return; }
     try {
       final c = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+      _client = c;
       if (px != null && px.type == 'http') {
         c.findProxy = (_) => 'PROXY ${px.host}:${px.port}';
         if (px.user.isNotEmpty) c.addProxyCredentials(px.host, px.port, '', HttpClientBasicCredentials(px.user, px.pass));
@@ -138,21 +145,39 @@ class NetConn {
       length = resp.contentLength;
       type = resp.headers.contentType?.toString();
       final data = await resp.fold<BytesBuilder>(BytesBuilder(), (b, d) { b.add(d); return b; });
-      input.add(data.takeBytes());
+      if (!closed) input.add(data.takeBytes());
       input.closed = true;
-      c.close();
     } catch (e) {
       failed = true;
       err = '$e';
       input.closed = true;
+    } finally {
+      _client?.close(force: true);
+      _client = null;
+      httpDone = true;
+      onClosed?.call();
+      onClosed = null;
     }
-    httpDone = true;
   }
 
   void close() {
+    if (closed) return;
     closed = true;
     input.closed = true;
+    if (!connected && !isHttp) {
+      failed = true;
+      err ??= 'Kết nối đã đóng';
+    }
+    final wait = _wait;
+    if (wait != null && !wait.isCompleted) wait.complete();
+    _hs.clear();
+    output.sink = (_) {};
+    _client?.close(force: true);
+    _client = null;
     try { sock?.destroy(); } catch (_) {}
+    sock = null;
+    onClosed?.call();
+    onClosed = null;
   }
 }
 
@@ -175,8 +200,13 @@ Future<String> testProxy(LocalProxy px) async {
   return 'Proxy hoạt động (${sw.elapsedMilliseconds} ms). IP ra ngoài: $body';
 }
 
-void installNet(Midp midp, LocalProxy? proxy) {
+void Function() installNet(Midp midp, LocalProxy? proxy) {
   final vm = midp.vm;
+  final active = <NetConn>{};
+  void track(NetConn c) {
+    active.add(c);
+    c.onClosed = () => active.remove(c);
+  }
   const obj = 'java/lang/Object';
   const C = 'javax/microedition/io/\$Conn';
   const ifs = [
@@ -221,6 +251,7 @@ void installNet(Midp midp, LocalProxy? proxy) {
       final port = int.tryParse(m.group(3) ?? '') ?? 0;
       if (host.isEmpty || port == 0) throw vm.ex('java/lang/IllegalArgumentException', url);
       vm.onLog?.call('Kết nối socket $host:$port${proxy != null ? ' qua proxy ${proxy.label}' : ''}');
+      track(c);
       unawaited(c.connect(host, port, proxy));
       return vm.block(t, () => c.connected || c.failed, () {
         if (c.failed) {
@@ -245,7 +276,10 @@ void installNet(Midp midp, LocalProxy? proxy) {
   // HTTP: chạy yêu cầu khi cần kết quả
   dynamic http(JThread t, NetConn c, dynamic Function() f, {int slots = 1}) {
     if (!c.isHttp) return f();
-    if (!c.httpStarted) unawaited(c.runHttp(proxy));
+    if (!c.httpStarted) {
+      if (!c.closed) track(c);
+      unawaited(c.runHttp(proxy));
+    }
     return vm.block(t, () => c.httpDone, f, slots: slots);
   }
 
@@ -329,6 +363,7 @@ void installNet(Midp midp, LocalProxy? proxy) {
     final c = NetConn('socket://$host:$port');
     (a[0] as JObject).native = c;
     vm.onLog?.call('Socket $host:$port${proxy != null ? ' qua proxy ${proxy.label}' : ''}');
+    track(c);
     unawaited(c.connect(host, port, proxy));
     return vm.block(t, () => c.connected || c.failed, () {
       if (c.failed) throw v.ex('java/io/IOException', c.err ?? 'Không kết nối được');
@@ -346,4 +381,10 @@ void installNet(Midp midp, LocalProxy? proxy) {
 
   // đảm bảo i() không bị báo thừa
   assert(i(const [0], 0) == 0);
+  return () {
+    for (final c in active.toList()) {
+      c.close();
+    }
+    active.clear();
+  };
 }

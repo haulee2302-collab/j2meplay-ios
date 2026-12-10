@@ -17,6 +17,10 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
   }
 
   public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    if call.method == "appVersion" {
+      result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+      return
+    }
     if call.method == "notify" {
       let a = call.arguments as? [String: Any]
       Notifier.post(title: (a?["title"] as? String) ?? "", body: (a?["body"] as? String) ?? "")
@@ -54,7 +58,7 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
             let data = args["data"] as? FlutterStandardTypedData,
             let w = args["w"] as? Int, let h = args["h"] as? Int else { result(nil); return }
       DispatchQueue.main.async {
-        p.push(data.data, w, h)
+        p.push(data.data, w, h, bgra: (args["bgra"] as? Bool) ?? false)
         result(nil)
       }
     case "start":
@@ -79,6 +83,8 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
 final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
   private var displayLayer: AVSampleBufferDisplayLayer?
   private var hostView: UIView?
+  private var pixelPool: CVPixelBufferPool?
+  private var poolWidth = 0, poolHeight = 0
   var pip: AVPictureInPictureController?
 
   func start() -> Bool {
@@ -132,16 +138,35 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
     pip = nil
     displayLayer?.removeFromSuperlayer()
     displayLayer = nil
+    pixelPool = nil
+    poolWidth = 0
+    poolHeight = 0
     hostView?.removeFromSuperview()
     hostView = nil
   }
 
-  func push(_ data: Data, _ w: Int, _ h: Int) {
+  func push(_ data: Data, _ w: Int, _ h: Int, bgra: Bool) {
     guard let layer = displayLayer, w > 0, h > 0, data.count >= w * h * 4 else { return }
+    if layer.status == .failed { layer.flush() }
+    guard layer.isReadyForMoreMediaData else { return }
+    if pixelPool == nil || poolWidth != w || poolHeight != h {
+      let attrs: [String: Any] = [
+        kCVPixelBufferWidthKey as String: w,
+        kCVPixelBufferHeightKey as String: h,
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferIOSurfacePropertiesKey as String: [:]
+      ]
+      var pool: CVPixelBufferPool?
+      guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attrs as CFDictionary, &pool) == kCVReturnSuccess else { return }
+      pixelPool = pool
+      poolWidth = w
+      poolHeight = h
+    }
     var pb: CVPixelBuffer?
-    let attrs: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [:]]
-    guard CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA, attrs as CFDictionary, &pb) == kCVReturnSuccess, let buf = pb else { return }
-    CVPixelBufferLockBaseAddress(buf, [])
+    guard let pool = pixelPool,
+          CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pb) == kCVReturnSuccess,
+          let buf = pb,
+          CVPixelBufferLockBaseAddress(buf, []) == kCVReturnSuccess else { return }
     if let base = CVPixelBufferGetBaseAddress(buf) {
       let bpr = CVPixelBufferGetBytesPerRow(buf)
       data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
@@ -149,6 +174,10 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
         for y in 0..<h {
           let s = src + y * w * 4
           let d = base.assumingMemoryBound(to: UInt8.self) + y * bpr
+          if bgra {
+            d.update(from: s, count: w * 4)
+            continue
+          }
           for x in 0..<w {
             d[x * 4] = s[x * 4 + 2]
             d[x * 4 + 1] = s[x * 4 + 1]
@@ -170,7 +199,6 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
       let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, 0), to: CFMutableDictionary.self)
       CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
     }
-    if layer.status == .failed { layer.flush() }
     layer.enqueue(sb)
   }
 

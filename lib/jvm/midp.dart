@@ -294,6 +294,12 @@ class Midp {
 
   void destroy() {
     destroyed = true;
+    _alertT?.cancel();
+    _alertT = null;
+    onScreen = null;
+    onFrame = null;
+    onExit = null;
+    onRmsChanged = null;
   }
 
   // ---------------- cài đặt lớp ----------------
@@ -530,7 +536,7 @@ class Midp {
     vm.reg('java/util/TimerTask', 'run', '()V', (v, t, a) => null);
     vm.reg('java/util/TimerTask', 'cancel', '()Z', (v, t, a) {
       final n = (a[0] as JObject).native;
-      if (n is VmTimer) n.cancelled = true;
+      if (n is VmTimer) v.cancelTimer(n);
       return 1;
     });
     vm.reg('java/util/Timer', '<init>', '()V', (v, t, a) { (a[0] as JObject).native = <VmTimer>[]; return null; });
@@ -539,14 +545,14 @@ class Midp {
       final e = VmTimer(task as JObject, v.clock.elapsedMilliseconds + delay, period);
       task.native = e;
       l.add(e);
-      v.timers.add(e);
+      v.addTimer(e);
     }
     vm.reg('java/util/Timer', 'schedule', '(Ljava/util/TimerTask;J)V', (v, t, a) { sched(v, a[0], a[1], i(a, 2), 0); return null; });
     vm.reg('java/util/Timer', 'schedule', '(Ljava/util/TimerTask;JJ)V', (v, t, a) { sched(v, a[0], a[1], i(a, 2), i(a, 4)); return null; });
     vm.reg('java/util/Timer', 'scheduleAtFixedRate', '(Ljava/util/TimerTask;JJ)V', (v, t, a) { sched(v, a[0], a[1], i(a, 2), i(a, 4)); return null; });
     vm.reg('java/util/Timer', 'cancel', '()V', (v, t, a) {
       for (final e in (a[0] as JObject).native as List<VmTimer>) {
-        e.cancelled = true;
+        v.cancelTimer(e);
       }
       return null;
     });
@@ -776,21 +782,39 @@ class Midp {
       }
       return out;
     }
+    // Cache theo từng VM. Tách pixel khi game yêu cầu quyền ghi vào ảnh.
+    final decodedImages = <String, Surface>{};
+    var decodedBytes = 0;
+    const decodedLimit = 2 * 1024 * 1024;
     vm.reg(IM, 'createImage', '(II)Ljavax/microedition/lcdui/Image;', (v, t, a) => mkImg(Surface(i(a, 0), i(a, 1)), mutable: true), isStatic: true);
     vm.reg(IM, 'createImage', '(Ljava/lang/String;)Ljavax/microedition/lcdui/Image;', (v, t, a) {
       var n = ss(a[0]);
       if (n.startsWith('/')) n = n.substring(1);
+      final cached = decodedImages.remove(n);
+      if (cached != null) {
+        decodedImages[n] = cached;
+        return mkImg(cached)..f['\$sharedPixels'] = 1;
+      }
       final d = v.jarResources[n];
       if (d == null) throw v.ex('java/io/IOException', n);
       final x = decode(d);
       if (x == null) throw v.ex('java/io/IOException', 'Ảnh không hợp lệ: $n');
+      final size = x.px.lengthInBytes;
+      if (size <= decodedLimit) {
+        while (decodedImages.length >= 128 || decodedBytes + size > decodedLimit) {
+          decodedBytes -= decodedImages.remove(decodedImages.keys.first)!.px.lengthInBytes;
+        }
+        decodedImages[n] = x;
+        decodedBytes += size;
+        return mkImg(x)..f['\$sharedPixels'] = 1;
+      }
       return mkImg(x);
     }, isStatic: true);
     vm.reg(IM, 'createImage', '(Ljava/io/InputStream;)Ljavax/microedition/lcdui/Image;', (v, t, a) {
       if (a[0] == null) throw v.ex('java/lang/NullPointerException');
       final x = (a[0] as JObject).native;
       if (x is! StreamIn) throw v.ex('java/io/IOException', 'Luồng ảnh không hỗ trợ');
-      final d = Uint8List.fromList(x.b.sublist(x.p));
+      final d = Uint8List.sublistView(x.b, x.p);
       x.p = x.b.length;
       final im = decode(d);
       if (im == null) throw v.ex('java/io/IOException', 'Ảnh không hợp lệ');
@@ -798,7 +822,14 @@ class Midp {
     }, isStatic: true);
     vm.reg(IM, 'createImage', '([BII)Ljavax/microedition/lcdui/Image;', (v, t, a) {
       final d = (a[0] as JArray).data;
-      final b = Uint8List.fromList([for (var k = i(a, 1); k < i(a, 1) + i(a, 2); k++) (d[k] as int) & 255]);
+      final off = i(a, 1), len = i(a, 2);
+      if (off < 0 || len < 0 || off > d.length - len) {
+        throw v.ex('java/lang/ArrayIndexOutOfBoundsException');
+      }
+      final b = Uint8List(len);
+      for (var k = 0; k < len; k++) {
+        b[k] = (d[off + k] as int) & 255;
+      }
       final x = decode(b);
       if (x == null) throw v.ex('java/lang/IllegalArgumentException', 'Ảnh không hợp lệ');
       return mkImg(x);
@@ -825,7 +856,11 @@ class Midp {
     vm.reg(IM, 'getWidth', '()I', (v, t, a) => sf(a[0]).w);
     vm.reg(IM, 'getHeight', '()I', (v, t, a) => sf(a[0]).h);
     vm.reg(IM, 'isMutable', '()Z', (v, t, a) => (a[0] as JObject).f['\$m'] ?? 0);
-    vm.reg(IM, 'getGraphics', '()Ljavax/microedition/lcdui/Graphics;', (v, t, a) => v.box(GR, _G(Gfx(sf(a[0])))));
+    vm.reg(IM, 'getGraphics', '()Ljavax/microedition/lcdui/Graphics;', (v, t, a) {
+      final image = a[0] as JObject;
+      if (image.f.remove('\$sharedPixels') == 1) image.native = sf(image).copy();
+      return v.box(GR, _G(Gfx(sf(image))));
+    });
     vm.reg(IM, 'getRGB', '([IIIIIII)V', (v, t, a) {
       final arr = (a[1] as JArray).data;
       final src = sf(a[0]);
@@ -916,14 +951,7 @@ class Midp {
     vm.reg(GR, 'drawRGB', '([IIIIIIIZ)V', (v, t, a) {
       final d = (a[1] as JArray).data;
       final off = i(a, 2), scan = i(a, 3), x = i(a, 4), y = i(a, 5), w = i(a, 6), h = i(a, 7), al = i(a, 8) != 0;
-      final tmp = Surface(w, h, fill: 0, hasAlpha: true);
-      for (var j = 0; j < h; j++) {
-        for (var k = 0; k < w; k++) {
-          final c = (d[off + j * scan + k] as int) & 0xFFFFFFFF;
-          tmp.px[j * w + k] = al ? c : (0xFF000000 | c);
-        }
-      }
-      gg(a[0]).g.blit(tmp, 0, 0, w, h, 0, x, y);
+      gg(a[0]).g.drawRgb(d, off, scan, x, y, w, h, al);
       return null;
     });
     vm.reg(GR, 'copyArea', '(IIIIIII)V', (v, t, a) => null);

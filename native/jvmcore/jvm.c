@@ -10,17 +10,11 @@ Class *arrCls;
 const char *cpdir;
 static Class *classes[2048]; static int nclasses;
 
-#include <stdarg.h>
-char g_log[8192]; static int g_loglen;
-void jlogf(const char *fmt, ...) {
-  char b[700]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b, fmt, ap); va_end(ap);
-  fputs(b, stderr); int n = (int)strlen(b); if (g_loglen + n < (int)sizeof g_log - 1) { memcpy(g_log + g_loglen, b, n); g_loglen += n; g_log[g_loglen] = 0; }
-}
-static void jlogStr(Obj *s) { char b[300]; int n = 0; for (int i = 0; i < S_LEN(s) && n < 280; i++) { uint16_t c = S_CH(s)[i]; b[n++] = c < 128 ? (char)c : '?'; } b[n] = 0; jlogf("%s", b); }
 #ifdef JVM_LIB
 #include <pthread.h>
+#include <stdatomic.h>
 char g_err[512];
-static void die(const char *m, const char *a) { snprintf(g_err, sizeof g_err, "%s %s", m, a ? a : ""); jlogf("LỖI: %s\n", g_err); pthread_exit(0); }
+static void die(const char *m, const char *a) { snprintf(g_err, sizeof g_err, "%s %s", m, a ? a : ""); fprintf(stderr, "LỖI: %s\n", g_err); pthread_exit(0); }
 #else
 static void die(const char *m, const char *a) { fflush(stdout); fprintf(stderr, "LỖI: %s %s\n", m, a ? a : ""); exit(1); }
 #endif
@@ -51,7 +45,6 @@ void regNative(const char *cls, const char *name, const char *desc, int isStatic
 // ---------------- lớp có sẵn ----------------
 typedef struct { const char *name, *super; int nInst; } BDef;
 static const BDef bdefs[] = {
-  {"java/util/Timer", "java/lang/Object", 1}, {"javax/microedition/io/StreamConnection", "java/lang/Object", 1}, {"javax/microedition/io/SocketConnection", "javax/microedition/io/StreamConnection", 1}, {"javax/microedition/io/SockIn", "java/io/InputStream", 1}, {"javax/microedition/io/SockOut", "java/io/OutputStream", 1}, {"java/util/TimerTask", "java/lang/Object", 1}, {"javax/microedition/media/MediaException", "java/io/IOException", 0}, {"javax/microedition/media/Control", "java/lang/Object", 0}, {"javax/microedition/media/control/VolumeControl", "javax/microedition/media/Control", 0}, {"javax/microedition/media/Player", "java/lang/Object", 1}, {"javax/microedition/media/Manager", "java/lang/Object", 0}, {"javax/microedition/media/PlayerListener", "java/lang/Object", 0},
   {"java/lang/Object", 0, 0}, {"java/lang/Class", "java/lang/Object", 1}, {"java/lang/Thread", "java/lang/Object", 3},
   {"java/lang/IllegalMonitorStateException", "java/lang/RuntimeException", 0}, {"java/lang/IllegalThreadStateException", "java/lang/IllegalArgumentException", 0}, {"java/lang/Throwable", "java/lang/Object", 2}, {"java/lang/Exception", "java/lang/Throwable", 0},
   {"java/lang/Error", "java/lang/Throwable", 0}, {"java/lang/RuntimeException", "java/lang/Exception", 0},
@@ -64,10 +57,10 @@ static const BDef bdefs[] = {
   {"java/io/IOException", "java/lang/Exception", 0}, {"java/lang/OutOfMemoryError", "java/lang/Error", 0},
   {"java/util/NoSuchElementException", "java/lang/RuntimeException", 0}, {"java/util/EmptyStackException", "java/lang/RuntimeException", 0},
   {"java/lang/String", "java/lang/Object", 3}, {"java/lang/StringBuffer", "java/lang/Object", 3}, {"java/lang/StringBuilder", "java/lang/Object", 3},
-  {"java/lang/Integer", "java/lang/Object", 1}, {"java/lang/Byte", "java/lang/Object", 1}, {"java/lang/Long", "java/lang/Object", 1}, {"java/lang/Boolean", "java/lang/Object", 1},
+  {"java/lang/Integer", "java/lang/Object", 1}, {"java/lang/Long", "java/lang/Object", 1}, {"java/lang/Boolean", "java/lang/Object", 1},
   {"java/lang/Character", "java/lang/Object", 1}, {"java/io/PrintStream", "java/lang/Object", 0}, {"java/util/Random", "java/lang/Object", 1},
   {"java/util/Vector", "java/lang/Object", 3}, {"java/util/Stack", "java/util/Vector", 0}, {"java/util/ArrayList", "java/lang/Object", 3},
-  {"java/util/Hashtable", "java/lang/Object", 3}, {"javax/microedition/lcdui/ImageItem", "javax/microedition/lcdui/Item", 2}, {"javax/microedition/lcdui/Spacer", "javax/microedition/lcdui/Item", 2}, {"javax/microedition/lcdui/DateField", "javax/microedition/lcdui/Item", 2}, {"javax/microedition/lcdui/Ticker", "java/lang/Object", 2}, {"java/util/Date", "java/lang/Object", 1}, {"java/util/Calendar", "java/lang/Object", 1}, {"java/util/EnumImpl", "java/lang/Object", 3}, {"javax/microedition/io/ConnectionNotFoundException", "java/io/IOException", 0}, {"javax/microedition/io/Connector", "java/lang/Object", 0}, {"javax/microedition/io/HttpConnection", "java/lang/Object", 1}, {"java/util/HashMap", "java/lang/Object", 3},
+  {"java/util/Hashtable", "java/lang/Object", 3}, {"java/util/HashMap", "java/lang/Object", 3},
   {"java/io/EOFException", "java/io/IOException", 0}, {"java/io/UTFDataFormatException", "java/io/IOException", 0}, {"java/util/Arrays", "java/lang/Object", 0},
   {"java/io/InputStream", "java/lang/Object", 4}, {"java/io/ByteArrayInputStream", "java/io/InputStream", 4}, {"java/io/DataInputStream", "java/io/InputStream", 4},
   {"java/io/OutputStream", "java/lang/Object", 3}, {"java/io/ByteArrayOutputStream", "java/io/OutputStream", 3}, {"java/io/DataOutputStream", "java/io/OutputStream", 3},
@@ -258,7 +251,6 @@ static void traceHere(const char *what, const char *msg) {
   if (g_trace < 0) g_trace = getenv("JVM_TRACE") != 0;
   if (!g_trace || !curT) return;
   fprintf(stderr, "[throw %s: %s]", what, msg ? msg : "");
-  if (curT->nfs > 0) { Frame *f = &curT->fs[curT->nfs - 1]; fprintf(stderr, "@%ld", (long)(f->pc - f->m->code)); }
   for (int i = curT->nfs - 1, k = 0; i >= 0 && k < 6; i--, k++) { Method *m = curT->fs[i].m; fprintf(stderr, " <- %s.%s%s", m->cls->name, m->name, m->desc); }
   fprintf(stderr, "\n");
 }
@@ -269,13 +261,11 @@ static void traceHere(const char *what, const char *msg) {
 #define gTop (curT->top)
 static int monEnter(void *o, int force);
 static int g_yield, g_budget, nestDepth;
-int g_retry; // native yêu cầu chạy lại lệnh gọi sau ms mili giây (chờ không chặn các luồng khác)
-int vmRetry(int ms);
 #define BUDGET 4000
 
 static int ensureInit(Class *c, Slot *sp) {
   if (c->initState == 2 || c->initState == 1) return 0;
-  if (c->super && c->super->initState == 0 && ensureInit(c->super, sp)) return 1; // siêu lớp có <clinit>: chạy trước, lệnh sẽ được thực thi lại
+  if (c->super && c->super->initState == 0) return ensureInit(c->super, sp);
   c->initState = 1;
   Method *m = 0;
   for (int i = 0; i < c->nmethods; i++) if (!strcmp(c->methods[i].name, "<clinit>")) m = &c->methods[i];
@@ -369,7 +359,7 @@ static int interp(int base) {
   LOADF();
   if (curT->pend) { curT->pend = 0; throwNew("java/lang/InterruptedException", 0); if (doUnwind(base, 0)) { LOADF(); } else return 0; }
   NEXT;
-  L_bad: { char ob[200]; snprintf(ob, sizeof ob, "opcode %d tại %s.%s", *pc, m->cls->name, m->name); die("opcode chưa hỗ trợ", ob); }
+  L_bad: fflush(stdout); fprintf(stderr, "opcode %d chưa hỗ trợ tại %s.%s\n", *pc, m->cls->name, m->name); exit(2);
   L_nop: pc++; NEXT;
   L_aconst_null: sp++->a = 0; pc++; NEXT;
   L_iconst: PUSHI(*pc - 3); pc++; NEXT;
@@ -382,7 +372,7 @@ static int interp(int base) {
     int w = *pc == 18; int idx = w ? pc[1] : r16(pc + 1); Cp *e = &cc->cp[idx];
     if (e->tag == CP_INT) PUSHI(e->u.i); else if (e->tag == CP_FLOAT) sp++->f = e->u.f;
     else if (e->tag == CP_STRING) { if (!e->cache) e->cache = newStr(cc->cp[e->u.r.a].u.s); sp++->a = e->cache; }
-    else if (e->tag == CP_CLASS) { if (!e->cobj) { Obj *co = newObj(loadClass("java/lang/Class")); co->f[0].a = loadClass(cc->cp[e->u.r.a].u.s); e->cobj = co; } sp++->a = e->cobj; }
+    else if (e->tag == CP_CLASS) { if (!e->cache) { Obj *co = newObj(loadClass("java/lang/Class")); co->f[0].a = loadClass(cc->cp[e->u.r.a].u.s); e->cache = co; } sp++->a = e->cache; }
     else sp++->a = 0;
     pc += w ? 2 : 3; NEXT; }
   L_ldc2_w: { Cp *e = &cc->cp[r16(pc + 1)]; if (e->tag == CP_LONG) sp->l = e->u.l; else sp->d = e->u.d; sp += 2; pc += 3; NEXT; }
@@ -547,12 +537,11 @@ static int interp(int base) {
       if (!tm) { // phương thức thư viện chưa cài
         tm = calloc(1, sizeof(Method)); tm->cls = oc; tm->name = name; tm->desc = desc; tm->acc = 0x100 | (op == 184 ? 8 : 0);
         tm->argSlots = argSlotsOf(desc, &tm->retSlots) + (op == 184 ? 0 : 1);
-        if (!oc->builtin) { fflush(stdout); jlogf("không thấy phương thức %s.%s%s\n", oc->name, name, desc); }
+        if (!oc->builtin) { fflush(stdout); fprintf(stderr, "không thấy phương thức %s.%s%s\n", oc->name, name, desc); }
       }
       st->tm = tm; e->cache = st;
     }
     Method *tm = st->tm; int ilen = op == 185 ? 5 : 3;
-    { static int dbg = -1; if (dbg < 0) dbg = getenv("JVM_CALLS") != 0; if (dbg && !tm->cls->builtin) fprintf(stderr, "CALL %s.%s%s\n", tm->cls->name, tm->name, tm->desc); else if (dbg) fprintf(stderr, "NAT %s.%s\n", tm->cls->name, tm->name); }
     if (op == 184 && tm->cls->initState != 2) { SAVE(); if (ensureInit(tm->cls, sp)) { LOADF(); NEXT; } }
     if (op != 184) {
       Obj *recv = sp[-tm->argSlots].a;
@@ -565,12 +554,11 @@ static int interp(int base) {
     if (tm->native || (tm->acc & 0x100)) {
       if (!tm->native) { // chưa cài: bỏ qua, trả 0/null
         static char seen[4096]; (void)seen; fflush(stdout);
-        { static Method *seenM[128]; static int ns; int dup = 0; for (int q = 0; q < ns; q++) if (seenM[q] == tm) dup = 1; if (!dup) { if (ns < 128) seenM[ns++] = tm; jlogf("[chưa cài] %s.%s%s\n", tm->cls->name, tm->name, tm->desc); } }
+        fprintf(stderr, "[chưa cài] %s.%s%s\n", tm->cls->name, tm->name, tm->desc);
         sp -= tm->argSlots; if (tm->retSlots) { sp->l = 0; sp += tm->retSlots; } pc += ilen; NEXT;
       }
       Slot *a = sp - tm->argSlots; gTop = sp; SAVE();
-      Slot a0 = a[0]; tm->native(a);
-      if (g_retry) { g_retry = 0; a[0] = a0; sp = a + tm->argSlots; SAVE(); return 1; }
+      tm->native(a);
       if (g_exc) { sp = a; UNWIND(); }
       sp = a + tm->retSlots; pc += ilen;
       if (g_yield) { g_yield = 0; SAVE(); return 1; }
@@ -654,14 +642,14 @@ static Class *threadCls;
 static Obj *threadObj(Thread *t) { if (!t->jobj) { t->jobj = newObj(threadCls ? threadCls : (threadCls = loadClass("java/lang/Thread"))); t->jobj->f[1].a = t; } return t->jobj; }
 
 static void printUncaught(Thread *t) {
-  fflush(stdout); jlogf("Exception in thread \"Thread-%d\" %s", t->id, g_exc->cls->name);
-  if (g_exc->f[0].a && g_exc->cls->nInst) { jlogf(": "); jlogStr(g_exc->f[0].a); }
-  jlogf("\n"); g_exc = 0;
+  fflush(stdout); fprintf(stderr, "Exception in thread \"Thread-%d\" %s", t->id, g_exc->cls->name);
+  if (g_exc->f[0].a && g_exc->cls->nInst) { fprintf(stderr, ": "); jprintStr(g_exc->f[0].a, stderr); }
+  fprintf(stderr, "\n"); g_exc = 0;
 }
 
 // Chạy bộ điều phối cho đến khi [until] xong (nếu có) hoặc hết luồng không-daemon hoặc quá hạn.
 void (*g_idle)(void);
-volatile int g_stop; int g_keepAlive;
+atomic_int g_stop; int g_keepAlive;
 extern int g_destroyed;
 static void schedule(Thread *until, int64_t deadline) {
   int last = -1;
@@ -692,7 +680,7 @@ static void schedule(Thread *until, int64_t deadline) {
       if (earliest) { int64_t d = earliest - nowMs(); if (deadline && earliest > deadline) d = deadline - nowMs(); if (d > 0) { struct timespec ts = {d / 1000, (d % 1000) * 1000000}; nanosleep(&ts, 0); } continue; }
       if (until) return; // kẹt (deadlock)
       if (g_keepAlive) { struct timespec ts = {0, 2000000}; nanosleep(&ts, 0); continue; } // MIDlet: chờ sự kiện
-      fflush(stdout); jlogf("[deadlock: mọi luồng đều chờ]\n"); return;
+      fflush(stdout); fprintf(stderr, "[deadlock: mọi luồng đều chờ]\n"); return;
     }
     curT = pick; g_budget = BUDGET;
     int r = interp(0);
@@ -720,7 +708,6 @@ static void th_start(Slot *a) {
   if (!rm || rm->native) { throwNew("java/lang/RuntimeException", "Thread.run"); return; }
   Thread *t = newThread(rm, &arg, 1, to); to->f[1].a = t;
 }
-int vmRetry(int ms) { if (nestDepth || !curT) return 0; g_retry = 1; curT->state = TS_SLEEP; curT->wakeAt = nowMs() + ms; return 1; }
 static void th_join(Slot *a) { Thread *t = ((Obj *)a[0].a)->f[1].a; if (!t || t->state == TS_DONE || nestDepth) return; curT->state = TS_JOIN; curT->joinTarget = t; g_yield = 1; }
 static void th_joinJ(Slot *a) { th_join(a); }
 static void th_sleep(Slot *a) {
@@ -767,7 +754,7 @@ static void installThreadNatives(void) {
 void ioReset(void); void midpReset(void);
 static void jvmResetAll(void) {
   memset(classes, 0, sizeof classes); nclasses = 0; arrCls = 0; strCls = 0; threadCls = 0; curT = 0; memset(threads, 0, sizeof threads); nthreads = 0;
-  memset(montab, 0, sizeof montab); g_exc = 0; g_yield = 0; g_budget = 0; nestDepth = 0; nrows = 0; g_stop = 0; g_destroyed = 0; g_keepAlive = 1;
+  memset(montab, 0, sizeof montab); g_exc = 0; g_yield = 0; g_budget = 0; nestDepth = 0; nrows = 0; g_destroyed = 0; g_keepAlive = 1;
   ioReset(); midpReset();
 }
 static void initRuntime(void) {
@@ -849,20 +836,52 @@ void midpKey(int, int); void midpPointer(int, int, int); void midpSetScreen(int,
 // Hàng đợi khung hình giữa luồng VM và luồng giao diện (Dart)
 typedef struct { uint8_t *d; int n; } QF;
 #define QCAP 96
-static QF fq[QCAP]; static int fqh, fqt, fqn; static pthread_mutex_t fqmu = PTHREAD_MUTEX_INITIALIZER;
-static void libSink(const uint8_t *d, int n, int key) {
-  (void)key; pthread_mutex_lock(&fqmu);
-  if (fqn >= QCAP) { // giao diện không kịp lấy: bỏ hết, buộc khung kế tiếp là khung chính (vẽ lại đủ)
-    while (fqn) { free(fq[fqh].d); fqh = (fqh + 1) % QCAP; fqn--; } midpForceKey();
+#define QBYTE_LIMIT (8 * 1024 * 1024)
+static QF fq[QCAP]; static int fqh, fqt, fqn;
+static size_t fqbytes;
+static int fqvisible = 1, fqneedsKey = 1;
+static pthread_mutex_t fqmu = PTHREAD_MUTEX_INITIALIZER;
+static void clearFrames(void) {
+  while (fqn) {
+    free(fq[fqh].d);
+    fq[fqh].d = 0;
+    fqh = (fqh + 1) % QCAP;
+    fqn--;
   }
-  uint8_t *c = malloc(n); memcpy(c, d, n); fq[fqt].d = c; fq[fqt].n = n; fqt = (fqt + 1) % QCAP; fqn++;
+  fqt = fqh;
+  fqbytes = 0;
+}
+static void libSink(const uint8_t *d, int n, int key) {
+  pthread_mutex_lock(&fqmu);
+  if (!fqvisible || n <= 0) { pthread_mutex_unlock(&fqmu); return; }
+  if (fqn >= QCAP || (fqn && fqbytes + (size_t)n > QBYTE_LIMIT)) {
+    clearFrames();
+    fqneedsKey = 1;
+  }
+  if (fqneedsKey && !key) {
+    midpForceKey();
+    pthread_mutex_unlock(&fqmu);
+    return;
+  }
+  uint8_t *c = malloc((size_t)n);
+  if (!c) {
+    clearFrames();
+    fqneedsKey = 1;
+    midpForceKey();
+    pthread_mutex_unlock(&fqmu);
+    return;
+  }
+  memcpy(c, d, (size_t)n);
+  fq[fqt].d = c; fq[fqt].n = n; fqt = (fqt + 1) % QCAP; fqn++;
+  fqbytes += (size_t)n;
+  fqneedsKey = 0;
   pthread_mutex_unlock(&fqmu);
 }
 typedef struct { char dir[600], midlet[200], rms[600]; } StartArgs;
-static StartArgs g_sa; static pthread_t g_th; static volatile int g_status; // 0 chưa chạy, 1 đang chạy, 2 đã thoát, -1 lỗi
+static StartArgs g_sa; static pthread_t g_th; static atomic_int g_status; // 0 chưa chạy, 1 đang chạy, 2 đã thoát, -1 lỗi
 static int g_thValid;
 static void *vmMain(void *p) {
-  (void)p; g_err[0] = 0; g_status = 1; g_log[0] = 0; g_loglen = 0;
+  (void)p; g_err[0] = 0; g_status = 1;
   jvmResetAll(); cpdir = g_sa.dir; g_rmsDir = g_sa.rms; g_frameSink = libSink;
   initRuntime();
   Class *c = loadClass(g_sa.midlet); threadCls = loadClass("java/lang/Thread");
@@ -880,32 +899,45 @@ static void *vmEntry(void *p) { vmMain(p); if (g_err[0]) g_status = -1; else if 
 EXPORT int jvmcore_start(const char *dir, const char *midlet, const char *rms, int w, int h) {
   if (g_thValid && g_status == 1) return -1; // đang có một giả lập chạy
   if (g_thValid) { g_stop = 1; pthread_join(g_th, 0); g_thValid = 0; }
-  pthread_mutex_lock(&fqmu); while (fqn) { free(fq[fqh].d); fqh = (fqh + 1) % QCAP; fqn--; } pthread_mutex_unlock(&fqmu);
+  pthread_mutex_lock(&fqmu); clearFrames(); fqvisible = 1; fqneedsKey = 1; pthread_mutex_unlock(&fqmu);
   snprintf(g_sa.dir, sizeof g_sa.dir, "%s", dir); snprintf(g_sa.midlet, sizeof g_sa.midlet, "%s", midlet); snprintf(g_sa.rms, sizeof g_sa.rms, "%s", rms);
   mkdir(rms, 0755); midpSetScreen(w, h); g_status = 1; g_stop = 0;
   pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 16 * 1024 * 1024);
-  if (pthread_create(&g_th, &at, vmEntry, 0)) { g_status = -1; snprintf(g_err, sizeof g_err, "không tạo được luồng VM"); return -2; }
+  int rc = pthread_create(&g_th, &at, vmEntry, 0);
+  pthread_attr_destroy(&at);
+  if (rc) { g_status = -1; snprintf(g_err, sizeof g_err, "không tạo được luồng VM"); return -2; }
   g_thValid = 1; return 0;
 }
 // Lấy một khung: 0 = chưa có, >0 = số byte đã chép, <0 = bộ đệm nhỏ (cần -n byte)
 EXPORT int jvmcore_poll(uint8_t *buf, int cap) {
   int r = 0; pthread_mutex_lock(&fqmu);
-  if (fqn) { QF *f = &fq[fqh]; if (f->n > cap) r = -f->n; else { memcpy(buf, f->d, f->n); r = f->n; free(f->d); fqh = (fqh + 1) % QCAP; fqn--; } }
+  if (fqn) { QF *f = &fq[fqh]; if (f->n > cap) r = -f->n; else { memcpy(buf, f->d, f->n); r = f->n; fqbytes -= (size_t)f->n; free(f->d); f->d = 0; fqh = (fqh + 1) % QCAP; fqn--; } }
   pthread_mutex_unlock(&fqmu); return r;
 }
-EXPORT int jvmcore_net_poll(uint8_t *buf, int cap) { return midpNetPoll(buf, cap); }
-EXPORT void jvmcore_net_done(int id, int status, const uint8_t *h, int hl, const uint8_t *b, int bl) { midpNetDone(id, status, h, hl, b, bl); }
-EXPORT int jvmcore_ui_poll(char *buf, int cap) { return midpUiPoll(buf, cap); }
-EXPORT void jvmcore_ui_action(const char *s) { midpUiAction(s); }
-void midpSetDraw(int on);
-EXPORT void jvmcore_set_draw(int on) { midpSetDraw(on); }
-EXPORT int jvmcore_sock_poll(uint8_t *b, int cap) { return midpSockPoll(b, cap); }
-EXPORT void jvmcore_sock_event(int id, int kind, const uint8_t *d, int n) { midpSockEvent(id, kind, d, n); }
-EXPORT void jvmcore_refresh(void) { midpForceKey(); }
+EXPORT void jvmcore_refresh(void) {
+  pthread_mutex_lock(&fqmu);
+  clearFrames();
+  fqneedsKey = 1;
+  midpForceKey();
+  pthread_mutex_unlock(&fqmu);
+}
+EXPORT void jvmcore_set_visible(int visible) {
+  pthread_mutex_lock(&fqmu);
+  if (fqvisible != !!visible) {
+    fqvisible = !!visible;
+    clearFrames();
+    fqneedsKey = 1;
+    if (fqvisible) midpForceKey();
+  }
+  pthread_mutex_unlock(&fqmu);
+}
 EXPORT void jvmcore_key(int type, int code) { midpKey(type, code); }
 EXPORT void jvmcore_pointer(int type, int x, int y) { midpPointer(type, x, y); }
 EXPORT int jvmcore_status(void) { return g_status; }
-EXPORT const char *jvmcore_log(void) { return g_log; }
 EXPORT const char *jvmcore_error(void) { return g_err; }
-EXPORT void jvmcore_stop(void) { if (g_thValid) { g_stop = 1; pthread_join(g_th, 0); g_thValid = 0; } g_status = 0; }
+EXPORT void jvmcore_stop(void) {
+  if (g_thValid) { g_stop = 1; pthread_join(g_th, 0); g_thValid = 0; }
+  pthread_mutex_lock(&fqmu); clearFrames(); pthread_mutex_unlock(&fqmu);
+  g_status = 0;
+}
 #endif

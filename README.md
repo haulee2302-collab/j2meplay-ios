@@ -1,13 +1,12 @@
 # J2ME Play cho iPhone (Flutter)
 
-Giao diện và bố cục theo bản Android (`../app`): đăng nhập, Phiên thuê (thuê, khởi động lại, tắt), Kho JAR, Tài khoản, màn game.
+Thư mục `appmobie/appios` là mã nguồn iOS chính trong JARPLAY. Đồng bộ từ repo `haulee2302-collab/j2meplay-ios`, commit `483e420`. Bao gồm giao diện Flutter, phiên thuê J2ME, JPC1, Google Sign-In, Kho JAR, đồng bộ phiên, giả lập Java local thử nghiệm, JVM C và plugin PiP.
 
-## Chưa có trong bản này
-- Luồng hình ảnh game (websocket JPC1 + bộ vẽ lệnh) — khung game hiện "Xin chờ".
-- Phím ảo chưa gửi vào game; trang "Xem tất cả"; đăng nhập Google; nạp tiền trong app (mở website).
-- Giả lập chạy JAR trên máy: iOS không hỗ trợ.
+## Build IPA từ Windows
 
-## Build IPA từ Windows (không cần Mac)
-1. Đẩy thư mục `appios` này lên một repo GitHub riêng (thư mục này là gốc repo, đã có sẵn `.github/workflows/ios.yml`).
-2. Vào tab Actions → "Build iOS IPA (chưa ký)" → Run workflow.
-3. Tải artifact `J2MEPlay-unsigned-ipa`, cài bằng Sideloadly/AltStore với Apple ID (hết hạn sau 7 ngày với tài khoản miễn phí).
+1. Đẩy nội dung thư mục `appios` lên repo GitHub dành riêng cho iOS (gốc repo chứa `pubspec.yaml` và `.github/workflows/ios.yml`).
+2. Chạy workflow Build iOS IPA (chưa ký) trên GitHub Actions. Workflow tạo khung iOS, sao chép lõi C, phân tích Dart và build trên macOS.
+3. Tải artifact `J2MEPlay-unsigned-ipa`. Tên IPA chứa phiên bản và build number lấy từ `pubspec.yaml`; workflow kiểm tra lại hai giá trị trong Info.plist trước khi đóng gói.
+4. Ký IPA bằng provisioning profile phù hợp Bundle ID và thiết bị trước khi cài.
+
+Không sao chép cache, thư mục build hoặc file IPA cũ vào mã nguồn iOS. Thư mục `native/jvmcore` và `packages` là thành phần build cần giữ; `vmtest` là kiểm thử JVM.

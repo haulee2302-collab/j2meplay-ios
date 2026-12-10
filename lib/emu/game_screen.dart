@@ -7,7 +7,7 @@ import '../screens/game.dart';
 import '../theme.dart';
 import '../widgets.dart';
 import 'core.dart';
-import 'core_ui.dart';
+import 'frame_view.dart';
 import 'kbd.dart';
 import 'screens_ui.dart';
 import 'pip.dart';
@@ -43,12 +43,10 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
   /// Chạy lại bằng cấu hình mới (đổi JAR, kích thước...).
   void _rebind(LocalInstance r) {
     s.removeListener(_t);
-    s.frame.removeListener(_t);
     EmuRuntime.close(r.id);
     _inst = r;
     s = EmuRuntime.open(r);
     s.addListener(_t);
-    s.frame.addListener(_t);
     setState(() {});
   }
 
@@ -56,7 +54,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
 
   Future<void> _toggleCore() async {
     if (JvmCore.get() == null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Chưa nạp được lõi C: ${JvmCore.lastError}')));
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Bản này chưa có lõi C, vẫn dùng bộ thông dịch Dart')));
       return;
     }
     await JvmCore.setEnabled(!JvmCore.enabled);
@@ -97,17 +95,11 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
     super.initState();
     _inst = widget.inst;
     s = EmuRuntime.open(_inst);
-    Pip.focus(_inst.id);
+    Pip.focus(_inst.id).then((_) {
+      if (mounted) s.resume();
+    });
     s.addListener(_t);
-    s.frame.addListener(_t);
     SharedPrefsLite.load().then((v) { if (mounted) setState(() => showPad = v); });
-    if (JvmCore.crashNotice.isNotEmpty) {
-      final msg = JvmCore.crashNotice;
-      JvmCore.crashNotice = '';
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 8)));
-      });
-    }
   }
 
   void _t() { if (mounted) setState(() {}); }
@@ -136,10 +128,8 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
   @override
   void dispose() {
     s.removeListener(_t);
-    s.frame.removeListener(_t);
     s.saveShot();
     s.foreground = false; // chạy ẩn khi thoát màn hình
-    s.syncDraw(); // chạy ẩn thì tự vẽ giả
     EmuRuntime.changed.value++;
     super.dispose();
   }
@@ -178,7 +168,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
               Row(children: [
                 Container(width: 6, height: 6, decoration: BoxDecoration(color: dot, shape: BoxShape.circle)),
                 const SizedBox(width: 5),
-                Flexible(child: Text(s.coreNote.isNotEmpty ? s.coreNote : (s.error ? 'Lỗi' : (s.ready ? (s.coreMode ? 'Đang chạy (lõi C)' : 'Đang chạy') : 'Đang khởi động')), maxLines: 2, style: TextStyle(fontSize: 11, color: _sub))),
+                Flexible(child: Text(s.error ? 'Lỗi' : (s.ready ? 'Đang chạy' : 'Đang khởi động'), maxLines: 1, style: TextStyle(fontSize: 11, color: _sub))),
               ]),
             ])),
             IconButton(
@@ -211,7 +201,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                         color: Jp.surface,
                         child: LayoutBuilder(builder: (ctx, box) {
                           void touch(String ph, Offset p) => s.pointer(ph, (p.dx / box.maxWidth * inst.width).clamp(0, inst.width - 1).toInt(), (p.dy / box.maxHeight * inst.height).clamp(0, inst.height - 1).toInt());
-                          return Stack(fit: StackFit.expand, children: [
+                          return EmuFrameView(session: s, builder: (_) => Stack(fit: StackFit.expand, children: [
                             if (s.frame.value != null)
                               Listener(
                                 behavior: HitTestBehavior.opaque,
@@ -222,15 +212,8 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                                 child: RawImage(image: s.frame.value, fit: BoxFit.fill, filterQuality: Jp.fq),
                               ),
                             if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: s.midp!)),
-                            ValueListenableBuilder<Map<String, dynamic>?>(
-                              valueListenable: s.screen,
-                              builder: (_, m, __) => m == null ? const SizedBox.shrink() : CoreScreenView(data: m, act: s.uiAct),
-                            ),
-                            ValueListenableBuilder<Map<String, dynamic>?>(
-                              valueListenable: s.screen,
-                              builder: (_, m, __) => (m != null && !s.error) || (s.frame.value != null && !s.error)
-                                  ? const SizedBox.shrink()
-                                  : Container(
+                            if (s.frame.value == null || s.error)
+                              Container(
                                 color: Jp.surface,
                                 alignment: Alignment.center,
                                 padding: const EdgeInsets.all(20),
@@ -239,53 +222,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                                   Text(s.status, textAlign: TextAlign.center, style: TextStyle(color: s.error ? Jp.danger : const Color(0xFF1769D9), fontSize: 13, fontWeight: FontWeight.w600)),
                                 ]),
                               ),
-                            ),
-                            ValueListenableBuilder<List<(String, String)>?>(
-                              valueListenable: s.choices,
-                              builder: (_, c, __) => c == null
-                                  ? const SizedBox.shrink()
-                                  : Container(
-                                      color: Jp.surface,
-                                      padding: const EdgeInsets.all(14),
-                                      child: ListView(children: [
-                                        const Padding(padding: EdgeInsets.only(bottom: 10), child: Text('JAR này có nhiều MIDlet. Chọn một để chạy:', style: TextStyle(fontWeight: FontWeight.w700))),
-                                        for (final e in c) Padding(padding: const EdgeInsets.only(bottom: 8), child: OutlinedButton(onPressed: () => s.chooseMidlet(e.$2), child: Text(e.$1.isEmpty ? e.$2 : e.$1))),
-                                      ]),
-                                    ),
-                            ),
-                            ValueListenableBuilder<List<dynamic>?>(
-                              valueListenable: s.softkeys,
-                              builder: (_, c, __) => c == null || c.isEmpty
-                                  ? const SizedBox.shrink()
-                                  : Positioned(
-                                      left: 0,
-                                      right: 0,
-                                      bottom: 0,
-                                      child: Container(
-                                        color: const Color(0xB3000000),
-                                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                        child: Wrap(alignment: WrapAlignment.spaceBetween, children: [
-                                          for (final k in c)
-                                            TextButton(
-                                              style: TextButton.styleFrom(foregroundColor: Colors.white, minimumSize: const Size(48, 32), padding: const EdgeInsets.symmetric(horizontal: 10)),
-                                              onPressed: () => s.uiAct('K${(k as Map)['index']}'),
-                                              child: Text('${k['label']}', style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700)),
-                                            ),
-                                        ]),
-                                      ),
-                                    ),
-                            ),
-                            if (s.noDraw)
-                              Positioned(
-                                top: 4,
-                                left: 4,
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                  decoration: BoxDecoration(color: const Color(0xB3000000), borderRadius: BorderRadius.circular(6)),
-                                  child: const Text('Vẽ giả: chỉ chạy logic', style: TextStyle(color: Colors.white, fontSize: 11)),
-                                ),
-                              ),
-                          ]);
+                          ]));
                         }),
                       ),
                     ),
@@ -302,9 +239,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
                       _toolItem(Pip.enabled ? 'Tắt hình trong hình' : 'Bật hình trong hình', JpIcons.screen, _togglePip),
                       _toolItem('Khởi động lại', JpIcons.restart2, _restart),
-                      if (s.usesCore) _toolItem('Chọn MIDlet khác', JpIcons.tune, () async { await s.forgetMidlet(); _restart(); }),
                       _toolItem(JvmCore.enabled ? 'Tắt lõi C (thử nghiệm)' : 'Bật lõi C (thử nghiệm)', JpIcons.tune, _toggleCore),
-                      _toolItem(s.noDraw ? 'Bật vẽ hình' : 'Vẽ giả (như server, chỉ chạy logic)', JpIcons.screen, () => s.setNoDraw(!s.noDraw)),
                       _toolItem('Cấu hình', JpIcons.tune, _config),
                       _toolItem('Tắt giả lập', JpIcons.power, () { EmuRuntime.close(inst.id); LocalFloats.close(inst.id); Navigator.pop(context); }, danger: true),
                     ]),
