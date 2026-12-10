@@ -1,4 +1,5 @@
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import java.util.Random;
 import javax.microedition.midlet.MIDlet;
 import javax.microedition.lcdui.Canvas;
 import javax.microedition.lcdui.Display;
@@ -7,6 +8,7 @@ import javax.microedition.lcdui.Graphics;
 public final class AtomicProbe extends MIDlet {
     private static int counter = 40;
     private static int lifecycle;
+    private static final Random random = new Random(123456789L);
 
     @Override protected void startApp() {
         if (getAppProperty("MIDlet-1") != null) lifecycle++;
@@ -69,6 +71,32 @@ public final class AtomicProbe extends MIDlet {
         if (copy.get(1) != second) return -6;
         return array.length() * 20 + copy.length();
     }
+
+    public static int randomInt() { return random.nextInt(); }
+
+    public static long randomMethods(long seed) {
+        Random r = new Random(seed);
+        Object value = r;
+        if (!(value instanceof Random) || !(value instanceof java.io.Serializable)) return -1;
+        Random[] array = new Random[]{(Random) value};
+        long result = array[0].nextInt(97);
+        result = result * 31 + r.nextLong();
+        result = result * 31 + (r.nextBoolean() ? 1 : 0);
+        result = result * 31 + (int) (r.nextFloat() * 1000000);
+        result = result * 31 + (long) (r.nextDouble() * 1000000);
+        result = result * 31 + (long) (r.nextGaussian() * 1000000);
+        result = result * 31 + (long) (r.nextGaussian() * 1000000);
+        byte[] bytes = new byte[7];
+        r.nextBytes(bytes);
+        for (int i = 0; i < bytes.length; i++) result = result * 31 + bytes[i];
+        Random other = new Random();
+        other.setSeed(seed);
+        r.setSeed(seed);
+        if (other.nextInt() != r.nextInt()) return -2;
+        return result;
+    }
+
+    public static int invalidRandomBound() { return new Random(1L).nextInt(0); }
 
     public static int referenceArrays() {
         String[] words = new String[]{"first", "second", null};

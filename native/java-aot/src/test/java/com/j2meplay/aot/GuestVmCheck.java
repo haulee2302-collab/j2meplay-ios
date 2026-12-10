@@ -1,6 +1,7 @@
 package com.j2meplay.aot;
 
 import java.io.File;
+import java.util.Random;
 
 public final class GuestVmCheck {
     public static void main(String[] args) throws Exception {
@@ -14,6 +15,13 @@ public final class GuestVmCheck {
             checkNumber(first, "numeric", "(JDIF)J", 228L, 9L, 3.5d, 3, 2.25f);
             checkNumber(first, "primitiveArrays", "(I)I", 60099, 200);
             checkNumber(first, "referenceArrays", "()I", 42);
+            Random expectedRandom = new Random(123456789L);
+            int firstRandom = expectedRandom.nextInt();
+            checkNumber(first, "randomInt", "()I", firstRandom);
+            checkNumber(first, "randomInt", "()I", expectedRandom.nextInt());
+            checkNumber(second, "randomInt", "()I", firstRandom);
+            checkNumber(first, "randomMethods", "(J)J", randomMethods(987654321L), 987654321L);
+            checkFailure(first, "invalidRandomBound", "()I", IllegalArgumentException.class);
             checkFailure(first, "invalidStore", "()V", ArrayStoreException.class);
             checkFailure(first, "invalidCast", "()V", ClassCastException.class);
             checkFailure(first, "invalidBounds", "()V", ArrayIndexOutOfBoundsException.class);
@@ -48,7 +56,22 @@ public final class GuestVmCheck {
             }
         }
         checkWorkers(fixture);
-        System.out.println("PASS: JAR bytecode, numeric types, primitive and typed reference arrays, multidimensional arrays, array exceptions, switches, atomic array, inheritance, isolated static fields, MIDlet lifecycle, Canvas pixels, input and asynchronous sessions");
+        System.out.println("PASS: JAR bytecode, numeric types, primitive and typed reference arrays, multidimensional arrays, array exceptions, switches, atomic array, Random, inheritance, isolated static fields, MIDlet lifecycle, Canvas pixels, input and asynchronous sessions");
+    }
+
+    private static long randomMethods(long seed) {
+        Random r = new Random(seed);
+        long result = r.nextInt(97);
+        result = result * 31 + r.nextLong();
+        result = result * 31 + (r.nextBoolean() ? 1 : 0);
+        result = result * 31 + (int) (r.nextFloat() * 1000000);
+        result = result * 31 + (long) (r.nextDouble() * 1000000);
+        result = result * 31 + (long) (r.nextGaussian() * 1000000);
+        result = result * 31 + (long) (r.nextGaussian() * 1000000);
+        byte[] bytes = new byte[7];
+        r.nextBytes(bytes);
+        for (byte b : bytes) result = result * 31 + b;
+        return result;
     }
 
     private static void checkFailure(GuestVm vm, String method, String descriptor,

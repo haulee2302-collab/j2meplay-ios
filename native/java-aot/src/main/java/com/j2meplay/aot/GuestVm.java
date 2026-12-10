@@ -262,6 +262,7 @@ public final class GuestVm implements Closeable {
         if (value == display) return DISPLAY.equals(type);
         if (value instanceof MidpGraphics) return GRAPHICS.equals(type);
         if (value instanceof AtomicHost.Reference) return assignable(AtomicHost.OWNER, type);
+        if (value instanceof RandomHost.Reference) return assignable(RandomHost.OWNER, type);
         if (value instanceof GuestObject) {
             return assignable(((GuestObject) value).type.name, type);
         }
@@ -290,7 +291,8 @@ public final class GuestVm implements Closeable {
             return "java/io/Serializable".equals(target) || "java/lang/Comparable".equals(target) ||
                     "java/lang/CharSequence".equals(target);
         }
-        if (AtomicHost.OWNER.equals(source)) return "java/io/Serializable".equals(target);
+        if (AtomicHost.OWNER.equals(source) || RandomHost.OWNER.equals(source))
+            return "java/io/Serializable".equals(target);
         if (!jar.hasClass(source)) return false;
         ClassData cls = load(source);
         for (String iface : cls.interfaces) {
@@ -480,6 +482,8 @@ public final class GuestVm implements Closeable {
                             result = invokeCanvasHost(ref, call);
                         } else if (AtomicHost.OWNER.equals(ref.owner)) {
                             result = AtomicHost.invoke((AtomicHost.Reference) instance, ref.name, ref.descriptor, call);
+                        } else if (RandomHost.OWNER.equals(ref.owner)) {
+                            result = RandomHost.invoke((RandomHost.Reference) instance, ref.name, ref.descriptor, call);
                         } else if (isInstance(instance, MIDLET) && isInstance(instance, ref.owner) &&
                                 (MIDLET.equals(ref.owner) ||
                                  "getAppProperty(Ljava/lang/String;)Ljava/lang/String;".equals(ref.name + ref.descriptor) ||
@@ -503,6 +507,7 @@ public final class GuestVm implements Closeable {
                 case 187: {
                     String type = cls.className(u2(code, pc)); pc += 2;
                     if (AtomicHost.OWNER.equals(type)) stack.add(new AtomicHost.Reference());
+                    else if (RandomHost.OWNER.equals(type)) stack.add(new RandomHost.Reference());
                     else {
                         ClassData target = load(type);
                         initialize(target, budget, depth + 1);
