@@ -25,10 +25,7 @@ jobs:
         run: gradle --no-daemon -Probovm.arch=arm64 -Probovm.os=ios -Probovm.skipSigning=true robovmInstall
       - name: Verify native framework exists
         run: |
-          binary="$(find build -type f -path '*/JpAot.framework/JpAot' -print -quit)"
-          test -n "$binary"
-          file "$binary"
-          lipo "$binary" -verify_arch arm64
+          bash package-framework.sh
       - uses: actions/upload-artifact@v4
         with:
           name: JpAot-framework

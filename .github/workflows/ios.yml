@@ -26,14 +26,7 @@ jobs:
       - name: Build và đóng gói Java AOT ARM64
         run: |
           gradle -p native/java-aot --no-daemon -Probovm.arch=arm64 -Probovm.os=ios -Probovm.skipSigning=true robovmInstall
-          binary="$(find native/java-aot/build -type f -path '*/JpAot.framework/JpAot' -print -quit)"
-          test -n "$binary"
-          lipo "$binary" -verify_arch arm64
-          framework="$(dirname "$binary")"
-          test -f "$framework/Headers/JpAot.h"
-          test -f "$framework/Modules/module.modulemap"
-          mkdir -p packages/jp_aot/ios/Frameworks
-          cp -R "$framework" packages/jp_aot/ios/Frameworks/
+          bash native/java-aot/package-framework.sh packages/jp_aot/ios/Frameworks
 
       - uses: subosito/flutter-action@v2
         with:
