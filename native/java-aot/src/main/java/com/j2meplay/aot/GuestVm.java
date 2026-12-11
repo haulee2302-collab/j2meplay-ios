@@ -66,6 +66,8 @@ public final class GuestVm implements Closeable {
         rms = new RmsHost(new File(dataDirectory, "rms"));
     }
 
+    boolean hasCurrentDisplay() { return current != null; }
+
     public byte[] render(boolean force) throws IOException {
         Object shown = current;
         if (destroyed || shown == null) return null;

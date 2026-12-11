@@ -12,6 +12,7 @@ final class GuestSession {
     private final AtomicReference<byte[]> frame = new AtomicReference<>();
     private volatile String status = "starting";
     private volatile boolean stopped;
+    private volatile String firstFrameState = "pending";
     private boolean rendering, forceNext, serialScheduled;
     private volatile GuestVm vm;
 
@@ -44,6 +45,25 @@ final class GuestSession {
     }
     byte[] takeFrame() { return frame.getAndSet(null); }
 
+    String pollStatus(boolean render, boolean force) {
+        String currentStatus = status();
+        if (!"running".equals(currentStatus)) return currentStatus;
+        boolean waitingForFrame = !"produced".equals(firstFrameState);
+        if (render || waitingForFrame) requestFrame(force || waitingForFrame);
+        return waitingForFrame ? "running:" + firstFrameState : currentStatus;
+    }
+
+    private void captureFrame(boolean force) throws java.io.IOException {
+        byte[] pixels = vm.render(force);
+        if (stopped) return;
+        if (pixels != null) {
+            frame.set(pixels);
+            firstFrameState = "produced";
+        } else if (!"produced".equals(firstFrameState)) {
+            firstFrameState = vm.hasCurrentDisplay() ? "no-pixels" : "no-display";
+        }
+    }
+
     synchronized void requestFrame(boolean force) {
         if (stopped || "ended".equals(status) || status.startsWith("error:")) return;
         forceNext |= force;
@@ -53,8 +73,7 @@ final class GuestSession {
         forceNext = false;
         if (!submit(() -> {
             try {
-                byte[] pixels = vm.render(redraw);
-                if (pixels != null && !stopped) frame.set(pixels);
+                captureFrame(redraw);
             } finally {
                 synchronized (GuestSession.this) { rendering = false; }
             }
@@ -66,8 +85,7 @@ final class GuestSession {
         serialScheduled = true;
         if (!submit(() -> {
             try {
-                byte[] pixels = vm.render(false);
-                if (pixels != null && !stopped) frame.set(pixels);
+                captureFrame(false);
                 vm.runSerialEvent();
             } finally {
                 synchronized (GuestSession.this) { serialScheduled = false; }

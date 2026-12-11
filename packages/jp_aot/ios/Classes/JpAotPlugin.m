@@ -8,6 +8,7 @@
 @property(nonatomic) int width;
 @property(nonatomic) int height;
 @property(nonatomic, strong) NSData *lastFrame;
+@property(nonatomic, copy) NSString *lastStartupState;
 - (BOOL)publish:(NSData *)data;
 @end
 
@@ -156,6 +157,10 @@
         NSString *response = [_runtime pollSession:texture.session
                                             render:[args[@"render"] boolValue]
                                              force:[args[@"force"] boolValue]];
+        if (!texture.lastFrame && response && ![response isEqualToString:texture.lastStartupState]) {
+            texture.lastStartupState = response;
+            if (![response hasPrefix:@"error:"]) NSLog(@"J2ME AOT startup: %@", response);
+        }
         if (![self check:response result:result]) return;
         if ([response isEqualToString:@"closed"]) {
             result(@{@"closed": @YES});
@@ -165,16 +170,18 @@
             result(@{@"ended": @YES});
             return;
         }
-        NSData *data = [args[@"render"] boolValue] ? [_runtime takeFrame:texture.session] : nil;
+        BOOL firstFrame = texture.lastFrame == nil;
+        NSData *data = (firstFrame || [args[@"render"] boolValue]) ? [_runtime takeFrame:texture.session] : nil;
         if (data) {
             if (![texture publish:data]) {
                 result([self failure:@"Unable to publish Java framebuffer"]);
                 return;
             }
             [_registry textureFrameAvailable:textureId.longLongValue];
+            if (firstFrame) NSLog(@"J2ME AOT first frame published (%lu bytes)", (unsigned long)data.length);
         }
         NSMutableDictionary *state = [@{@"hasFrame": @(texture.lastFrame != nil),
-                                        @"running": @([response isEqualToString:@"running"])} mutableCopy];
+                                        @"running": @([response hasPrefix:@"running"])} mutableCopy];
         if ([args[@"pixels"] boolValue] && texture.lastFrame) {
             state[@"pixels"] = [FlutterStandardTypedData typedDataWithBytes:texture.lastFrame];
         }
