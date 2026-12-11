@@ -1,6 +1,7 @@
 #import "JpAotPlugin.h"
 #import <JpAot/JpAot.h>
 #import <CoreVideo/CoreVideo.h>
+#import <UIKit/UIKit.h>
 #import <os/log.h>
 #include <string.h>
 
@@ -9,6 +10,7 @@
 @property(nonatomic) int width;
 @property(nonatomic) int height;
 @property(nonatomic, strong) NSData *lastFrame;
+@property(nonatomic) BOOL needsPublish;
 @property(nonatomic, copy) NSString *lastStartupState;
 - (BOOL)publish:(NSData *)data;
 @end
@@ -179,14 +181,21 @@
             return;
         }
         BOOL firstFrame = texture.lastFrame == nil;
-        NSData *data = (firstFrame || [args[@"render"] boolValue]) ? [_runtime takeFrame:texture.session] : nil;
+        BOOL render = [args[@"render"] boolValue];
+        NSData *data = (firstFrame || render) ? [_runtime takeFrame:texture.session] : nil;
         if (data) {
-            if (![texture publish:data]) {
+            texture.lastFrame = data;
+            texture.needsPublish = YES;
+            if (firstFrame) NSLog(@"J2ME AOT first frame received (%lu bytes)", (unsigned long)data.length);
+        }
+        if (render && texture.needsPublish &&
+                UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+            if (![texture publish:texture.lastFrame]) {
                 result([self failure:@"Unable to publish Java framebuffer"]);
                 return;
             }
+            texture.needsPublish = NO;
             [_registry textureFrameAvailable:textureId.longLongValue];
-            if (firstFrame) NSLog(@"J2ME AOT first frame published (%lu bytes)", (unsigned long)data.length);
         }
         NSMutableDictionary *state = [@{@"hasFrame": (texture.lastFrame ? @YES : @NO),
                                         @"running": @([response hasPrefix:@"running"])} mutableCopy];

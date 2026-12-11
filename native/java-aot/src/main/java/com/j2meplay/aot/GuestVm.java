@@ -11,7 +11,8 @@ import com.j2meplay.aot.ClassFileParser.*;
  */
 public final class GuestVm implements Closeable {
     static final int MAX_STEPS = 20_000_000;
-    static final int MAX_ARRAY_LENGTH = 65536;
+    static final int MAX_ARRAY_LENGTH = 65536; // Host collections and strings.
+    static final long MAX_ARRAY_BYTES = 8L * 1024 * 1024;
     static final String MIDLET = "javax/microedition/midlet/MIDlet";
     static final String GAME_CANVAS = "javax/microedition/lcdui/game/GameCanvas";
     static final String CANVAS = "javax/microedition/lcdui/Canvas";
@@ -500,8 +501,33 @@ public final class GuestVm implements Closeable {
 
     static int arrayLength(int length) {
         if (length < 0) throw new NegativeArraySizeException();
-        if (length > MAX_ARRAY_LENGTH) throw new VmLimit("Guest array limit exceeded");
+        if (length > MAX_ARRAY_LENGTH) throw new VmLimit("Guest array limit exceeded: length=" + length + ", max=" + MAX_ARRAY_LENGTH);
         return length;
+    }
+
+    static int checkedArrayLength(int length, int elementBytes) {
+        if (length < 0) throw new NegativeArraySizeException();
+        if ((long) length * elementBytes > MAX_ARRAY_BYTES)
+            throw new VmLimit("Guest array limit exceeded: length=" + length +
+                    ", elementBytes=" + elementBytes + ", maxBytes=" + MAX_ARRAY_BYTES);
+        return length;
+    }
+
+    static int primitiveElementBytes(int type) {
+        switch (type) {
+            case 4: case 8: return 1;
+            case 5: case 9: return 2;
+            case 6: case 10: return 4;
+            case 7: case 11: return 8;
+            default: throw new VerifyError("Invalid primitive array type " + type);
+        }
+    }
+
+    static int arrayElementBytes(String descriptor) {
+        if (descriptor.length() != 2) return 8;
+        int type = "ZCFDBSIJ".indexOf(descriptor.charAt(1));
+        if (type < 0) throw new VerifyError("Invalid primitive array descriptor");
+        return primitiveElementBytes(type + 4);
     }
 
     Object invokeMidletHost(Member ref, Object[] args) {
@@ -1113,11 +1139,12 @@ public final class GuestVm implements Closeable {
     static Object cloneArray(Object source) {
         if (source instanceof ReferenceArray) {
             ReferenceArray array = (ReferenceArray) source;
-            ReferenceArray clone = new ReferenceArray(array.descriptor, arrayLength(array.values.length));
+            ReferenceArray clone = new ReferenceArray(array.descriptor, checkedArrayLength(array.values.length, 8));
             System.arraycopy(array.values, 0, clone.values, 0, array.values.length);
             return clone;
         }
-        int length = arrayLength(java.lang.reflect.Array.getLength(source));
+        int length = checkedArrayLength(java.lang.reflect.Array.getLength(source),
+                arrayElementBytes(source.getClass().getName().replace('.', '/')));
         Object clone = java.lang.reflect.Array.newInstance(source.getClass().getComponentType(), length);
         System.arraycopy(source, 0, clone, 0, length);
         return clone;

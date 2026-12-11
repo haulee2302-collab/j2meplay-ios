@@ -234,9 +234,11 @@ public final class AtomicProbe extends MIDlet {
         @Override protected void paint(Graphics graphics) {
             graphics.setColor(color);
             graphics.fillRect(0, 0, getWidth(), getHeight());
+            if (color >= 0x100000 && color < 0x100005) { color++; repaint(); }
         }
         @Override protected void keyPressed(int code) {
             if (code == 53) color = 0xabcdef;
+            if (code == 54) color = 0x100000;
             repaint();
         }
         @Override protected void pointerPressed(int x, int y) {
@@ -359,7 +361,39 @@ public final class AtomicProbe extends MIDlet {
     }
 
     public static void excessiveDimensions() {
-        int[][] values = new int[300][300];
+        long[][] values = new long[1100][1100];
+    }
+
+    public static void excessiveArray() {
+        long[] values = new long[1048577];
+    }
+
+    public static int largeStreamProbe() throws java.io.IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(76800);
+        byte[] data = new byte[100000];
+        data[99999] = 42;
+        out.write(data);
+        return out.toByteArray()[99999];
+    }
+
+    public static void excessiveStream() throws java.io.IOException {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        byte[] data = new byte[2000000];
+        for (int i = 0; i < 5; i++) out.write(data);
+    }
+
+    public static int largeArrayProbe() {
+        byte[] data = new byte[2000000];
+        int[] pixels = new int[240 * 320];
+        int[][] rows = new int[320][240];
+        String[] refs = new String[70000];
+        data[1999999] = 42;
+        byte[] copy = data.clone();
+        pixels[76799] = 42;
+        rows[319][239] = 42;
+        refs[69999] = "ok";
+        return copy[1999999] == 42 && pixels[76799] == 42 &&
+            rows[319][239] == 42 && "ok".equals(refs[69999]) ? 42 : -1;
     }
 
     private static long wideField;

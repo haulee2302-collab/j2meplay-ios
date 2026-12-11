@@ -294,12 +294,12 @@ final class BytecodeInterpreter {
                 }
                 case 188: {
                     int type = code[pc++] & 255;
-                    stack.add(primitiveArray(type, arrayLength(integer(pop(stack))))); break;
+                    stack.add(primitiveArray(type, checkedArrayLength(integer(pop(stack)), primitiveElementBytes(type)))); break;
                 }
                 case 189: {
                     String type = cls.className(u2(code, pc)); pc += 2;
                     String arrayDescriptor = type.startsWith("[") ? "[" + type : "[L" + type + ";";
-                    stack.add(new ReferenceArray(arrayDescriptor, arrayLength(integer(pop(stack))))); break;
+                    stack.add(new ReferenceArray(arrayDescriptor, checkedArrayLength(integer(pop(stack)), 8))); break;
                 }
                 case 190: {
                     Object array = pop(stack);
@@ -335,12 +335,16 @@ final class BytecodeInterpreter {
                     if (dimensions == 0 || dimensions > rank) throw new VerifyError("Invalid array dimensions");
                     int[] lengths = new int[dimensions];
                     for (int i = dimensions - 1; i >= 0; i--) lengths[i] = integer(pop(stack));
-                    long arrays = 1, slots = 0;
-                    for (int length : lengths) arrayLength(length);
-                    for (int length : lengths) {
-                        slots += arrays * (1L + length);
-                        if (slots > MAX_ARRAY_LENGTH + 1L) throw new VmLimit("Guest multidimensional array limit exceeded");
-                        arrays *= length;
+                    long arrays = 1, bytes = 0;
+                    for (int length : lengths) if (length < 0) throw new NegativeArraySizeException();
+                    for (int i = 0; i < lengths.length; i++) {
+                        int elementBytes = arrayElementBytes(arrayDescriptor.substring(i));
+                        checkedArrayLength(lengths[i], elementBytes);
+                        long perArray = 32L + (long) lengths[i] * elementBytes;
+                        if (arrays > (MAX_ARRAY_BYTES - bytes) / perArray)
+                            throw new VmLimit("Guest multidimensional array limit exceeded: maxBytes=" + MAX_ARRAY_BYTES);
+                        bytes += arrays * perArray;
+                        arrays *= lengths[i];
                     }
                     stack.add(multiArray(arrayDescriptor, lengths, 0));
                     break;

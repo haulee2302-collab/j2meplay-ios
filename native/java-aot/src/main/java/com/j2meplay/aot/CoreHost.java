@@ -47,6 +47,26 @@ final class CoreHost {
         }
     }
 
+    private static final class LimitedByteArrayOutputStream extends ByteArrayOutputStream {
+        LimitedByteArrayOutputStream(int capacity) {
+            super(capacity < 0 ? capacity : GuestVm.checkedArrayLength(capacity, 1));
+        }
+        private void checkGrowth(int additional) {
+            if ((long) count + additional > GuestVm.MAX_ARRAY_BYTES)
+                throw new GuestVm.VmLimit("Guest byte stream limit exceeded: maxBytes=" + GuestVm.MAX_ARRAY_BYTES);
+        }
+        @Override public synchronized void write(int value) {
+            checkGrowth(1);
+            super.write(value);
+        }
+        @Override public synchronized void write(byte[] bytes, int offset, int length) {
+            if (offset < 0 || length < 0 || offset > bytes.length - length)
+                throw new IndexOutOfBoundsException();
+            checkGrowth(length);
+            super.write(bytes, offset, length);
+        }
+    }
+
     static final class ClassRef {
         final String name;
         ClassRef(String name) { this.name = name; }
@@ -475,8 +495,8 @@ final class CoreHost {
                 case "java/io/OutputStream.<init>()V": case "java/io/InputStream.<init>()V": return null;
                 case "java/io/ByteArrayInputStream.<init>([B)V": ref.value = new ByteArrayInputStream((byte[]) a[0]); return null;
                 case "java/io/ByteArrayInputStream.<init>([BII)V": ref.value = new ByteArrayInputStream((byte[]) a[0], i(a[1]), i(a[2])); return null;
-                case "java/io/ByteArrayOutputStream.<init>()V": ref.value = new ByteArrayOutputStream(); return null;
-                case "java/io/ByteArrayOutputStream.<init>(I)V": ref.value = new ByteArrayOutputStream(GuestVm.arrayLength(i(a[0]))); return null;
+                case "java/io/ByteArrayOutputStream.<init>()V": ref.value = new LimitedByteArrayOutputStream(32); return null;
+                case "java/io/ByteArrayOutputStream.<init>(I)V": ref.value = new LimitedByteArrayOutputStream(i(a[0])); return null;
                 case "java/io/DataInputStream.<init>(Ljava/io/InputStream;)V": ref.value = new DataInputStream((InputStream) value(a[0])); return null;
                 case "java/io/DataOutputStream.<init>(Ljava/io/OutputStream;)V": ref.value = new DataOutputStream((OutputStream) value(a[0])); return null;
                 case "java/io/PrintStream.<init>(Ljava/io/OutputStream;)V": ref.value = new PrintStream((OutputStream) value(a[0])); return null;

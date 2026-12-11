@@ -36,7 +36,11 @@ public final class GuestVmCheck {
             checkFailure(first, "invalidCast", "()V", ClassCastException.class);
             checkFailure(first, "invalidBounds", "()V", ArrayIndexOutOfBoundsException.class);
             checkFailure(first, "invalidDimensions", "(I)V", NegativeArraySizeException.class, -1);
-            checkFailure(first, "excessiveDimensions", "()V", IllegalArgumentException.class);
+            checkFailure(first, "excessiveDimensions", "()V", GuestVm.VmLimit.class);
+            checkFailure(first, "excessiveArray", "()V", GuestVm.VmLimit.class);
+            checkNumber(first, "largeArrayProbe", "()I", 42);
+            checkNumber(first, "largeStreamProbe", "()I", 42);
+            checkFailure(first, "excessiveStream", "()V", GuestVm.VmLimit.class);
             checkNumber(first, "switches", "(I)I", 13, 0);
             checkNumber(first, "switches", "(I)I", 23, 1);
             checkNumber(first, "switches", "(I)I", 41, -200);
@@ -76,7 +80,7 @@ public final class GuestVmCheck {
             }
         }
         checkWorkers(fixture);
-        System.out.println("PASS: JAR bytecode, numeric types, primitive and typed reference arrays, multidimensional arrays, array exceptions, switches, atomic array, Random, inheritance, isolated static fields, MIDlet lifecycle, Canvas pixels, input and asynchronous sessions");
+        System.out.println("PASS: JAR bytecode, numeric types, primitive and typed reference arrays, multidimensional arrays, array exceptions, large arrays, hidden repaint, switches, atomic array, Random, inheritance, isolated static fields, MIDlet lifecycle, Canvas pixels, input and asynchronous sessions");
     }
 
     private static void checkImageAtlas() throws Exception {
@@ -137,6 +141,22 @@ public final class GuestVmCheck {
             checkPixel(waitFrame(first), 0xabcdef);
             second.requestFrame(true);
             checkPixel(waitFrame(second), 0x123456);
+            first.pollStatus(false, false);
+            first.key(54, true);
+            long deadline = System.nanoTime() + 5_000_000_000L;
+            boolean advanced = false;
+            while (System.nanoTime() < deadline) {
+                byte[] hiddenFrame = first.takeFrame();
+                if (hiddenFrame != null && (hiddenFrame[0] & 255) == 5 &&
+                        (hiddenFrame[1] & 255) == 0 && (hiddenFrame[2] & 255) == 16) {
+                    advanced = true;
+                    break;
+                }
+                Thread.sleep(10);
+            }
+            if (!advanced) throw new AssertionError("Hidden Canvas stopped repainting: " + first.status());
+            first.pollStatus(true, true);
+            checkPixel(waitFrame(first), 0x100005);
         } finally {
             first.stop();
             second.stop();

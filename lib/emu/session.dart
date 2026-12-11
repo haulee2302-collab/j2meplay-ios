@@ -35,6 +35,7 @@ class EmuSession extends ChangeNotifier {
   int _viewers = 0;
   int _lastHiddenPoll = 0;
   bool _stopped = false, _polling = false, _force = true;
+  bool _pollAgain = false;
   bool get stopped => _stopped;
   bool get _showLocal => _viewers > 0 && BgKeep.active;
   bool get _showPip => Pip.wants(inst.id);
@@ -47,7 +48,7 @@ class EmuSession extends ChangeNotifier {
   }
 
   void detachViewer() {
-    if (_viewers > 0) _viewers--;
+    if (_viewers > 0 && --_viewers == 0) scheduleMicrotask(suspendView);
   }
 
   void _set(String message, {bool err = false}) {
@@ -101,7 +102,7 @@ class EmuSession extends ChangeNotifier {
     final local = _showLocal;
     final pip = _showPip && Pip.canSend;
     // Prepare the first frame even if the foreground view has not attached yet.
-    final render = local || pip || (!ready && foreground && BgKeep.active);
+    final render = local || _showPip || (!ready && foreground && BgKeep.active);
     // Hidden sessions do not need repeated frame copies.
     if (!render) {
       final now = DateTime.now().millisecondsSinceEpoch;
@@ -144,17 +145,25 @@ class EmuSession extends ChangeNotifier {
       if (!_stopped) _finish('Lỗi Java AOT: $e', err: true);
     } finally {
       _polling = false;
+      if (_pollAgain) {
+        _pollAgain = false;
+        _lastHiddenPoll = 0;
+        unawaited(_poll());
+      }
     }
   }
 
   void resume() {
     if (_stopped) return;
     _force = true;
+    if (_polling) _pollAgain = true;
     unawaited(_poll());
   }
 
   void suspendView() {
-    // The texture remains registered until the session stops.
+    _lastHiddenPoll = 0;
+    if (_polling) _pollAgain = true;
+    unawaited(_poll());
   }
 
   Future<void> _input(String method, Map<String, dynamic> args) async {

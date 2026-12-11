@@ -10,7 +10,7 @@ Pod::Spec.new do |s|
   s.public_header_files = 'Classes/*.h'
   s.dependency 'Flutter'
   s.platform = :ios, '12.0'
-  s.frameworks = 'CoreVideo', 'Foundation'
+  s.frameworks = 'CoreVideo', 'Foundation', 'UIKit'
   s.requires_arc = true
   s.vendored_frameworks = 'Frameworks/JpAot.framework'
 end

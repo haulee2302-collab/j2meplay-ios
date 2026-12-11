@@ -12,7 +12,7 @@ class BgKeep with WidgetsBindingObserver {
   static final BgKeep _i = BgKeep._();
   BgKeep._();
 
-  /// App đang ở foreground? Khi false, giả lập không vẽ khung hình (iOS cấm dùng GPU nền).
+  /// App đang ở foreground? Khi false, không cập nhật Flutter texture nền.
   static bool active = true;
 
   AudioPlayer? _p;
@@ -71,8 +71,7 @@ class BgKeep with WidgetsBindingObserver {
   Future<void> _syncAudio() async {
     final need = EmuRuntime.sessions.isNotEmpty;
     try {
-      if (need && !_on) {
-        _on = true;
+      if (need && (!_on || _p?.state != PlayerState.playing)) {
         final p = _p ??= AudioPlayer();
         await p.setAudioContext(AudioContext(
           iOS: AudioContextIOS(category: AVAudioSessionCategory.playback, options: {AVAudioSessionOptions.mixWithOthers}),
@@ -80,14 +79,14 @@ class BgKeep with WidgetsBindingObserver {
         await p.setReleaseMode(ReleaseMode.loop);
         await p.setVolume(0.01);
         await p.play(AssetSource('silence.wav'));
+        _on = true;
       } else if (!need && _on) {
         _on = false;
         await _p?.stop();
-      } else if (need && _on && _p?.state != PlayerState.playing && active == false) {
-        await _p?.resume();
       }
-    } catch (_) {
+    } catch (error) {
       _on = false;
+      debugPrint('[emu] Không khởi động được âm thanh nền: $error');
     }
   }
 }

@@ -14,7 +14,7 @@ final class AtomicHost {
         String method = name + descriptor;
         switch (method) {
             case "<init>(I)V":
-                receiver.value = new AtomicReferenceArray<>(GuestVm.arrayLength((Integer) args[0]));
+                receiver.value = new AtomicReferenceArray<>(GuestVm.checkedArrayLength((Integer) args[0], 8));
                 return null;
             case "<init>([Ljava/lang/Object;)V":
                 receiver.value = new AtomicReferenceArray<>(GuestVm.referenceValues(args[0]));

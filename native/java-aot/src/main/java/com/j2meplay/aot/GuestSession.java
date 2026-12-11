@@ -3,11 +3,21 @@ package com.j2meplay.aot;
 import java.io.File;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
 /** Serial guest work on an isolated Java worker, with a single pending frame. */
 final class GuestSession {
+    private static final ScheduledThreadPoolExecutor HIDDEN_CLOCK = new ScheduledThreadPoolExecutor(1, task -> {
+        Thread thread = new Thread(task, "J2ME-hidden-clock");
+        thread.setDaemon(true);
+        return thread;
+    });
+    static { HIDDEN_CLOCK.setRemoveOnCancelPolicy(true); }
+    private ScheduledFuture<?> hiddenTick;
+    private long lastRenderPoll;
     private final ThreadPoolExecutor worker;
     private final AtomicReference<byte[]> frame = new AtomicReference<>();
     private volatile String status = "starting";
@@ -35,6 +45,12 @@ final class GuestSession {
             vm.startMidlet();
             updateStatus();
         });
+        synchronized (this) {
+            if (!status.startsWith("error:") && !"ended".equals(status)) {
+                hiddenTick = HIDDEN_CLOCK.scheduleWithFixedDelay(this::tickWithoutViewer,
+                        33, 33, TimeUnit.MILLISECONDS);
+            }
+        }
     }
 
     synchronized String status() {
@@ -50,8 +66,9 @@ final class GuestSession {
         return guest == null ? "" : guest.drainNetworkDiagnostics();
     }
 
-    String pollStatus(boolean render, boolean force) {
+    synchronized String pollStatus(boolean render, boolean force) {
         String currentStatus = status();
+        lastRenderPoll = render ? System.nanoTime() : 0;
         if ("starting".equals(currentStatus)) {
             GuestVm guest = vm;
             if (guest == null) return "starting:open-jar";
@@ -61,6 +78,19 @@ final class GuestSession {
         boolean waitingForFrame = !"produced".equals(firstFrameState);
         if (render || waitingForFrame) requestFrame(force || waitingForFrame);
         return waitingForFrame ? "running:" + firstFrameState : currentStatus;
+    }
+
+    // Continue guest painting even if Flutter stops polling during a lifecycle transition.
+    private synchronized void tickWithoutViewer() {
+        if (lastRenderPoll == 0 || System.nanoTime() - lastRenderPoll > TimeUnit.MILLISECONDS.toNanos(250))
+            requestFrame(false);
+    }
+
+    private void cancelHiddenClock() {
+        if (hiddenTick != null) {
+            hiddenTick.cancel(false);
+            hiddenTick = null;
+        }
     }
 
     private void captureFrame(boolean force) throws java.io.IOException {
@@ -134,18 +164,21 @@ final class GuestSession {
     private synchronized void fail(Throwable failure) {
         if (stopped || status.startsWith("error:") || "ended".equals(status)) return;
         status = "error:" + failure;
+        cancelHiddenClock();
         failure.printStackTrace();
     }
 
     private synchronized void updateStatus() {
         if (vm != null && !status.startsWith("error:")) {
             status = vm.isDestroyed() ? "ended" : "running";
+            if ("ended".equals(status)) cancelHiddenClock();
         }
     }
 
     synchronized void stop() {
         if (stopped) return;
         stopped = true;
+        cancelHiddenClock();
         frame.set(null);
         worker.getQueue().clear();
         worker.execute(() -> {
