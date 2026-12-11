@@ -21,6 +21,7 @@ public final class GuestVmCheck {
             Object firstLoader = first.invokeStatic(first.entryClass(), "loaderIdentity", "()Ljava/lang/ClassLoader;");
             Object secondLoader = second.invokeStatic(second.entryClass(), "loaderIdentity", "()Ljava/lang/ClassLoader;");
             if (firstLoader == null || firstLoader == secondLoader) throw new AssertionError("Class loader isolation");
+            checkNumber(first, "localeReaderProbe", "()I", 42);
             checkNumber(first, "numeric", "(JDIF)J", 228L, 9L, 3.5d, 3, 2.25f);
             checkNumber(first, "primitiveArrays", "(I)I", 60099, 200);
             checkNumber(first, "referenceArrays", "()I", 42);

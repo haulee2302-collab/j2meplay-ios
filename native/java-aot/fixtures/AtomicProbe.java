@@ -51,6 +51,17 @@ public final class AtomicProbe extends MIDlet {
         if (unconditional) lifecycle += 100;
         notifyDestroyed();
     }
+    public static int localeReaderProbe() throws java.io.IOException {
+        java.io.ByteArrayInputStream input = new java.io.ByteArrayInputStream(new byte[]{65, 66, 10});
+        java.io.BufferedReader reader = new java.io.BufferedReader(
+                new java.io.InputStreamReader(input, "UTF-8"));
+        String line = reader.readLine();
+        reader.close();
+        java.util.Locale locale = java.util.Locale.getDefault();
+        return locale.equals(java.util.Locale.getDefault()) &&
+                "ab".equals(line.toLowerCase(java.util.Locale.ROOT)) ? 42 : -1;
+    }
+
     public static int loaderProbe() throws Exception {
         ClassLoader loader = AtomicProbe.class.getClassLoader();
         if (loader == null || loader != ProbeInput.class.getClassLoader()) return -1;

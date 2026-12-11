@@ -24,8 +24,9 @@ final class CoreHost {
             "java/util/Vector", "java/util/Hashtable", "java/util/HashMap", "java/util/LinkedHashMap", "java/util/Map$Entry",
             "java/util/ArrayList", "java/util/HashSet", "java/util/LinkedHashSet", "java/util/Arrays", "java/util/List", "java/util/Collection",
             "java/util/Iterator", "java/util/Map", "java/util/Set", "java/lang/Iterable",
-            "java/util/Enumeration", "java/util/NoSuchElementException",
+            "java/util/Enumeration", "java/util/NoSuchElementException", "java/util/Locale",
             "java/io/InputStream", "java/io/OutputStream", "java/io/ByteArrayInputStream",
+            "java/io/Reader", "java/io/InputStreamReader", "java/io/BufferedReader",
             "java/io/ByteArrayOutputStream", "java/io/DataInputStream", "java/io/DataOutputStream",
             "java/io/PrintStream", "java/io/DataInput", "java/io/DataOutput"));
 
@@ -96,6 +97,7 @@ final class CoreHost {
                     (source.equals("java/lang/NumberFormatException") && target.equals("java/lang/IllegalArgumentException")) ||
                     (source.endsWith("IndexOutOfBoundsException") && target.equals("java/lang/IndexOutOfBoundsException"));
         }
+        if (target.equals("java/io/Reader") && (source.equals("java/io/InputStreamReader") || source.equals("java/io/BufferedReader"))) return true;
         if (source.endsWith("InputStream") && target.equals("java/io/InputStream")) return true;
         if (source.endsWith("OutputStream") && target.equals("java/io/OutputStream")) return true;
         if (source.equals("java/io/DataInputStream") && target.equals("java/io/DataInput")) return true;
@@ -122,6 +124,8 @@ final class CoreHost {
         if (owner.equals("java/lang/Integer") && name.equals("MIN_VALUE")) return Integer.MIN_VALUE;
         if (owner.equals("java/lang/Long") && name.equals("MAX_VALUE")) return Long.MAX_VALUE;
         if (owner.equals("java/lang/Long") && name.equals("MIN_VALUE")) return Long.MIN_VALUE;
+        if (owner.equals("java/util/Locale") && name.equals("ROOT") && desc.equals("Ljava/util/Locale;"))
+            return Locale.ROOT;
         if (owner.equals("java/lang/Math") && name.equals("PI")) return Math.PI;
         if (owner.equals("java/lang/Math") && name.equals("E")) return Math.E;
         throw new NoSuchFieldError(owner + "." + name + desc);
@@ -146,6 +150,15 @@ final class CoreHost {
                 return receiver instanceof Throwable ? ((Throwable) receiver).getMessage() : v;
             if (key.equals("toString()Ljava/lang/String;")) return owner.replace('/', '.') + ": " + v;
             if (key.equals("printStackTrace()V")) return null; // no host-global logging
+        }
+        if (owner.equals("java/util/Locale")) {
+            switch (key) {
+                case "getDefault()Ljava/util/Locale;": return Locale.getDefault();
+                case "equals(Ljava/lang/Object;)Z": return b(v.equals(value(a[0])));
+                case "hashCode()I": return v.hashCode();
+                case "toString()Ljava/lang/String;": return v.toString();
+                default: throw new NoSuchMethodError(owner + "." + key);
+            }
         }
         if (owner.startsWith("java/util/") || owner.equals("java/lang/Iterable"))
             return collections(owner, key, receiver, a);
@@ -202,7 +215,9 @@ final class CoreHost {
             case "concat(Ljava/lang/String;)Ljava/lang/String;": return s.concat(string(a[0]));
             case "trim()Ljava/lang/String;": return s.trim();
             case "toLowerCase()Ljava/lang/String;": return s.toLowerCase(Locale.ROOT);
+            case "toLowerCase(Ljava/util/Locale;)Ljava/lang/String;": return s.toLowerCase((Locale) value(a[0]));
             case "toUpperCase()Ljava/lang/String;": return s.toUpperCase(Locale.ROOT);
+            case "toUpperCase(Ljava/util/Locale;)Ljava/lang/String;": return s.toUpperCase((Locale) value(a[0]));
             case "startsWith(Ljava/lang/String;)Z": return b(s.startsWith(string(a[0])));
             case "startsWith(Ljava/lang/String;I)Z": return b(s.startsWith(string(a[0]), i(a[1])));
             case "endsWith(Ljava/lang/String;)Z": return b(s.endsWith(string(a[0])));
@@ -438,6 +453,22 @@ final class CoreHost {
     }
 
     private static Object streams(String owner, String key, Object receiver, Object[] a) throws IOException {
+        switch (owner + "." + key) {
+            case "java/io/InputStreamReader.<init>(Ljava/io/InputStream;)V":
+                ((Ref) receiver).value = new InputStreamReader((InputStream) value(a[0])); return null;
+            case "java/io/InputStreamReader.<init>(Ljava/io/InputStream;Ljava/lang/String;)V":
+                ((Ref) receiver).value = new InputStreamReader((InputStream) value(a[0]), string(a[1])); return null;
+            case "java/io/BufferedReader.<init>(Ljava/io/Reader;)V":
+                ((Ref) receiver).value = new BufferedReader((Reader) value(a[0])); return null;
+            case "java/io/BufferedReader.<init>(Ljava/io/Reader;I)V":
+                ((Ref) receiver).value = new BufferedReader((Reader) value(a[0]), i(a[1])); return null;
+            case "java/io/BufferedReader.readLine()Ljava/lang/String;":
+                return ((BufferedReader) value(receiver)).readLine();
+            case "java/io/Reader.close()V": case "java/io/BufferedReader.close()V":
+            case "java/io/InputStreamReader.close()V":
+                ((Reader) value(receiver)).close(); return null;
+        }
+
         Ref ref = (Ref) receiver;
         if (key.startsWith("<init>")) {
             switch (owner + "." + key) {

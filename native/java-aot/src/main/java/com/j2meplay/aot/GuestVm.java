@@ -706,7 +706,9 @@ public final class GuestVm implements Closeable {
                     !ref.name.equals("<init>")) return new GuestOutput(guest).base(key, args);
             instance = guest.host;
         }
-        if (key.equals("<init>(Ljava/io/InputStream;)V") && ref.owner.equals("java/io/DataInputStream"))
+        if ((key.equals("<init>(Ljava/io/InputStream;)V") && ref.owner.equals("java/io/DataInputStream")) ||
+                (ref.owner.equals("java/io/InputStreamReader") &&
+                 (key.equals("<init>(Ljava/io/InputStream;)V") || key.equals("<init>(Ljava/io/InputStream;Ljava/lang/String;)V"))))
             args[0] = new CoreHost.Ref("java/io/InputStream", inputStream(args[0]));
         if (key.equals("<init>(Ljava/io/OutputStream;)V") &&
                 (ref.owner.equals("java/io/PrintStream") || ref.owner.equals("java/io/DataOutputStream")))
