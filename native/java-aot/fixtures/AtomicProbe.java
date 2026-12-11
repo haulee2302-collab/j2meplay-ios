@@ -38,6 +38,10 @@ public final class AtomicProbe extends MIDlet {
     private static final Random random = new Random(123456789L);
 
     @Override protected void startApp() {
+        if (Character.digit('F', 16) != 15 ||
+                Math.abs(Math.toDegrees(Math.toRadians(180.0)) - 180.0) > 0.000001) {
+            throw new IllegalStateException("Java math and character conversion");
+        }
         if (getAppProperty("MIDlet-1") != null) lifecycle++;
         probeDisplay = Display.getDisplay(this);
         probeDisplay.setCurrent(new ProbeCanvas());

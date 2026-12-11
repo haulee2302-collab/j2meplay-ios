@@ -100,14 +100,15 @@ class EmuSession extends ChangeNotifier {
     if (id == null || _stopped || _polling) return;
     final local = _showLocal;
     final pip = _showPip && Pip.canSend;
+    // Prepare the first frame even if the foreground view has not attached yet.
+    final render = local || pip || (!ready && foreground && BgKeep.active);
     // Hidden sessions do not need repeated frame copies.
-    if (!local && !pip) {
+    if (!render) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now - _lastHiddenPoll < 1000) return;
       _lastHiddenPoll = now;
     }
     _polling = true;
-    final render = local || pip;
     final force = render && _force;
     if (render) _force = false;
     try {
@@ -118,6 +119,10 @@ class EmuSession extends ChangeNotifier {
         'pixels': pip,
       });
       if (_stopped || _handle != id) return;
+      if (state?['closed'] == true) {
+        _finish('Phiên game đã đóng. Hãy mở lại game.', err: true);
+        return;
+      }
       if (state?['ended'] == true) {
         _finish('Game đã thoát');
         return;

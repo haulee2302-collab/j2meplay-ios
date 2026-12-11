@@ -145,12 +145,22 @@
         if ([self check:response result:result]) result(nil);
         return;
     }
-    if (!texture) { result([self failure:@"Session closed"]); return; }
+    if (!texture) {
+        if ([method isEqualToString:@"poll"]) result(@{@"closed": @YES});
+        else if ([method isEqualToString:@"key"] || [method isEqualToString:@"pointer"] ||
+                 [method isEqualToString:@"snapshot"]) result(nil);
+        else result(FlutterMethodNotImplemented);
+        return;
+    }
     if ([method isEqualToString:@"poll"]) {
         NSString *response = [_runtime pollSession:texture.session
                                             render:[args[@"render"] boolValue]
                                              force:[args[@"force"] boolValue]];
         if (![self check:response result:result]) return;
+        if ([response isEqualToString:@"closed"]) {
+            result(@{@"closed": @YES});
+            return;
+        }
         if ([response isEqualToString:@"ended"]) {
             result(@{@"ended": @YES});
             return;

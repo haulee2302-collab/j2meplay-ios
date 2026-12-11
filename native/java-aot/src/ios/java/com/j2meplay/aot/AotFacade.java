@@ -39,7 +39,7 @@ public final class AotFacade extends NSObject implements AotApi {
 
     @Override public NSString pollSession(NSString id, boolean render, boolean force) {
         GuestSession session = sessions.get(id.toString());
-        if (session == null) return error(new IllegalStateException("Session closed"));
+        if (session == null) return new NSString("closed");
         if (render) session.requestFrame(force);
         return new NSString(session.status());
     }
@@ -52,8 +52,10 @@ public final class AotFacade extends NSObject implements AotApi {
     }
 
     @Override public NSString keySession(NSString id, int code, boolean down) {
+        GuestSession session = sessions.get(id.toString());
+        if (session == null) return new NSString("closed");
         try {
-            require(id).key(code, down);
+            session.key(code, down);
             return new NSString("");
         } catch (Exception | LinkageError failure) {
             return error(failure);
@@ -61,8 +63,10 @@ public final class AotFacade extends NSObject implements AotApi {
     }
 
     @Override public NSString pointerSession(NSString id, NSString phase, int x, int y) {
+        GuestSession session = sessions.get(id.toString());
+        if (session == null) return new NSString("closed");
         try {
-            require(id).pointer(phase.toString(), x, y);
+            session.pointer(phase.toString(), x, y);
             return new NSString("");
         } catch (Exception | LinkageError failure) {
             return error(failure);
@@ -73,12 +77,6 @@ public final class AotFacade extends NSObject implements AotApi {
         GuestSession session = sessions.remove(id.toString());
         if (session != null) session.stop();
         return new NSString("");
-    }
-
-    private GuestSession require(NSString id) {
-        GuestSession session = sessions.get(id.toString());
-        if (session == null) throw new IllegalStateException("Session closed");
-        return session;
     }
 
     private static NSString error(Throwable failure) {

@@ -276,6 +276,8 @@ final class CoreHost {
             case "sin(D)D": return Math.sin((Double) a[0]);
             case "cos(D)D": return Math.cos((Double) a[0]);
             case "tan(D)D": return Math.tan((Double) a[0]);
+            case "toRadians(D)D": return Math.toRadians((Double) a[0]);
+            case "toDegrees(D)D": return Math.toDegrees((Double) a[0]);
             case "floor(D)D": return Math.floor((Double) a[0]);
             case "ceil(D)D": return Math.ceil((Double) a[0]);
             case "round(F)I": return Math.round((Float) a[0]);
