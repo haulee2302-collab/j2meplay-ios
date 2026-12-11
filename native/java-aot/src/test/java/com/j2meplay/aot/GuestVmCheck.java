@@ -14,6 +14,13 @@ public final class GuestVmCheck {
             if (!Integer.valueOf(42).equals(result)) throw new AssertionError("Atomic result: " + result);
             Object other = second.invokeStatic(second.entryClass(), "run", "()I");
             if (!result.equals(other)) throw new AssertionError("Second session");
+            for (String method : new String[]{"loaderProbe", "streamProbe", "outputProbe"}) {
+                checkNumber(first, method, "()I", 42);
+                checkNumber(second, method, "()I", 42);
+            }
+            Object firstLoader = first.invokeStatic(first.entryClass(), "loaderIdentity", "()Ljava/lang/ClassLoader;");
+            Object secondLoader = second.invokeStatic(second.entryClass(), "loaderIdentity", "()Ljava/lang/ClassLoader;");
+            if (firstLoader == null || firstLoader == secondLoader) throw new AssertionError("Class loader isolation");
             checkNumber(first, "numeric", "(JDIF)J", 228L, 9L, 3.5d, 3, 2.25f);
             checkNumber(first, "primitiveArrays", "(I)I", 60099, 200);
             checkNumber(first, "referenceArrays", "()I", 42);

@@ -30,6 +30,8 @@ public final class GuestVm implements Closeable {
     private final Map<String, ClassData> classes = Collections.synchronizedMap(new HashMap<String, ClassData>());
     private final Map<String, String> strings = Collections.synchronizedMap(new HashMap<String, String>());
     private final Map<String, CoreHost.ClassRef> classReferences = new HashMap<>();
+    private final CoreHost.Ref guestLoader = new CoreHost.Ref("java/lang/ClassLoader");
+    private final ThreadLocal<ExecutionContext> streamContext = new ThreadLocal<>();
     private final CoreHost.Ref defaultOutput = new CoreHost.Ref("java/io/PrintStream",
             new PrintStream(new OutputStream() { @Override public void write(int value) {} }));
     private Object guestOut = defaultOutput, guestErr = defaultOutput;
@@ -396,6 +398,8 @@ public final class GuestVm implements Closeable {
             implicit = threads.monitor(isStatic ? classReference(cls.name) : receiver);
             threads.acquire(implicit);
         }
+        ExecutionContext previous = streamContext.get();
+        streamContext.set(new ExecutionContext(budget, depth));
         try {
         while (pc < code.length) {
             if (--budget[0] < 0) {
@@ -712,6 +716,9 @@ public final class GuestVm implements Closeable {
             } catch (GuestThrown failure) {
                 pc = handleException(method, start, stack, failure.value);
                 if (pc < 0) throw failure;
+            } catch (GuestStreamException failure) {
+                pc = handleException(method, start, stack, failure.guest.value);
+                if (pc < 0) throw failure.guest;
             } catch (IOException | RuntimeException failure) {
                 if (Boolean.getBoolean("jp.trace") && depth < 8) System.err.println(cls.name + "." + name + ":" + start + ": " + failure);
                 if (!CoreHost.catchable(failure)) throw failure;
@@ -726,6 +733,8 @@ public final class GuestVm implements Closeable {
         }
         throw new VerifyError("Missing return");
         } finally {
+            if (previous == null) streamContext.remove();
+            else streamContext.set(previous);
             for (int i = acquired.size() - 1; i >= 0; i--) acquired.get(i).lock.unlock();
             if (implicit != null) implicit.lock.unlock();
         }
@@ -803,7 +812,7 @@ public final class GuestVm implements Closeable {
             case "createImage(Ljavax/microedition/lcdui/Image;IIIII)Ljavax/microedition/lcdui/Image;":
                 return MidpImage.region((MidpImage)args[0],integer(args[1]),integer(args[2]),integer(args[3]),integer(args[4]),integer(args[5]));
             case "createImage(Ljava/io/InputStream;)Ljavax/microedition/lcdui/Image;": {
-                InputStream in=(InputStream)CoreHost.value(args[0]); ByteArrayOutputStream out=new ByteArrayOutputStream();
+                InputStream in=inputStream(args[0]); ByteArrayOutputStream out=new ByteArrayOutputStream();
                 byte[] buf=new byte[8192];int n;
                 while((n=in.read(buf))!=-1){if(out.size()+n>16*1024*1024)throw new IOException("Image exceeds limit");out.write(buf,0,n);}
                 return MidpImage.decode(out.toByteArray());
@@ -880,6 +889,11 @@ public final class GuestVm implements Closeable {
             }
             CoreHost.ClassRef type = (CoreHost.ClassRef) instance;
             switch (key) {
+                case "getClassLoader()Ljava/lang/ClassLoader;": {
+                    String name = type.name;
+                    while (name.startsWith("[")) name = componentType(name);
+                    return jar.hasClass(name) && !hostRoot(name) ? guestLoader : null;
+                }
                 case "getName()Ljava/lang/String;": return type.name.replace('/', '.');
                 case "getSimpleName()Ljava/lang/String;": return type.name.substring(Math.max(type.name.lastIndexOf('/'), type.name.lastIndexOf('$')) + 1);
                 case "isInstance(Ljava/lang/Object;)Z": return isInstance(args[0], type.name) ? 1 : 0;
@@ -893,6 +907,22 @@ public final class GuestVm implements Closeable {
                     }
                     byte[] bytes = jar.resource(path);
                     return bytes == null ? null : new CoreHost.Ref("java/io/ByteArrayInputStream", new ByteArrayInputStream(bytes));
+                }
+            }
+        }
+        if (ref.owner.equals("java/lang/ClassLoader") && instance == guestLoader) {
+            switch (key) {
+                case "getResourceAsStream(Ljava/lang/String;)Ljava/io/InputStream;": {
+                    String path = CoreHost.string(args[0]);
+                    byte[] bytes = path.startsWith("/") ? null : jar.resource(path);
+                    return bytes == null ? null : new CoreHost.Ref("java/io/ByteArrayInputStream", new ByteArrayInputStream(bytes));
+                }
+                case "loadClass(Ljava/lang/String;)Ljava/lang/Class;": {
+                    String name = CoreHost.string(args[0]).replace('.', '/');
+                    if (!jar.hasClass(name) && !hostRoot(name) &&
+                            !AtomicHost.OWNER.equals(name) && !RandomHost.OWNER.equals(name))
+                        throw new GuestThrown(new CoreHost.Ref("java/lang/ClassNotFoundException", name));
+                    return classReference(name);
                 }
             }
         }
@@ -926,20 +956,180 @@ public final class GuestVm implements Closeable {
                 if (!ref.name.equals("<init>")) throw new NoSuchMethodError(ref.owner + "." + key);
                 guest.host = new CoreHost.Ref(ref.owner);
             }
+            if (guest.host.value == null && ref.owner.equals("java/io/InputStream") &&
+                    !ref.name.equals("<init>")) return new GuestInput(guest).base(key, args);
+            if (guest.host.value == null && ref.owner.equals("java/io/OutputStream") &&
+                    !ref.name.equals("<init>")) return new GuestOutput(guest).base(key, args);
             instance = guest.host;
         }
-        if (ref.owner.equals("java/io/PrintStream") || ref.owner.equals("java/io/DataOutputStream")) {
-            if (key.equals("<init>(Ljava/io/OutputStream;)V") && args[0] instanceof GuestObject) {
-                final GuestObject output = (GuestObject) args[0];
-                args[0] = new CoreHost.Ref("java/io/OutputStream", new OutputStream() {
-                    @Override public void write(int value) throws IOException {
-                        ClassData owner = methodOwner(output.type, "write(I)V");
-                        execute(owner, "write", "(I)V", output, new Object[]{value}, new int[]{MAX_STEPS}, 0);
-                    }
-                });
+        if (key.equals("<init>(Ljava/io/InputStream;)V") && ref.owner.equals("java/io/DataInputStream"))
+            args[0] = new CoreHost.Ref("java/io/InputStream", inputStream(args[0]));
+        if (key.equals("<init>(Ljava/io/OutputStream;)V") &&
+                (ref.owner.equals("java/io/PrintStream") || ref.owner.equals("java/io/DataOutputStream")))
+            args[0] = new CoreHost.Ref("java/io/OutputStream", outputStream(args[0]));
+        return CoreHost.invoke(ref.owner, key, instance, args);
+    }
+
+    private static final class ExecutionContext {
+        final int[] budget;
+        final int depth;
+        ExecutionContext(int[] budget, int depth) { this.budget = budget; this.depth = depth; }
+    }
+
+    private ClassData streamOverride(GuestObject object, String key) throws IOException {
+        for (ClassData cls = object.type; cls != null; cls = parent(cls)) {
+            MethodData method = cls.methods.get(key);
+            if (method != null && method.code != null && (method.access & 8) == 0) return cls;
+        }
+        return null;
+    }
+
+    private Object streamCallback(GuestObject object, ClassData cls, String name, String descriptor,
+                                  Object... args) throws IOException {
+        ExecutionContext context = streamContext.get();
+        if (context == null) throw new IllegalStateException("Guest stream outside execution");
+        try {
+            return execute(cls, name, descriptor, object, args, context.budget, context.depth + 1);
+        } catch (GuestThrown error) {
+            if (isInstance(error.value, "java/io/IOException")) {
+                if (error.value instanceof IOException) throw (IOException) error.value;
+                throw new GuestStreamException(error);
+            }
+            throw error;
+        }
+    }
+
+    private static final class GuestStreamException extends IOException {
+        final GuestThrown guest;
+        GuestStreamException(GuestThrown guest) { this.guest = guest; }
+    }
+
+    private InputStream inputStream(Object value) {
+        if (value instanceof GuestObject) return new GuestInput((GuestObject) value);
+        return (InputStream) CoreHost.value(value);
+    }
+
+    private OutputStream outputStream(Object value) {
+        if (value instanceof GuestObject) return new GuestOutput((GuestObject) value);
+        return (OutputStream) CoreHost.value(value);
+    }
+
+    private final class GuestInput extends InputStream {
+        private final GuestObject object;
+        GuestInput(GuestObject object) { this.object = object; }
+        private InputStream backing() {
+            return object.host != null && object.host.value instanceof InputStream ?
+                    (InputStream) object.host.value : null;
+        }
+        @Override public int read() throws IOException {
+            ClassData cls = streamOverride(object, "read()I");
+            if (cls != null) return integer(streamCallback(object, cls, "read", "()I"));
+            if (backing() != null) return backing().read();
+            throw new AbstractMethodError("InputStream.read()I");
+        }
+        @Override public int read(byte[] bytes, int offset, int length) throws IOException {
+            ClassData cls = streamOverride(object, "read([BII)I");
+            if (cls != null) return integer(streamCallback(object, cls, "read", "([BII)I", bytes, offset, length));
+            return backing() != null ? backing().read(bytes, offset, length) : super.read(bytes, offset, length);
+        }
+        @Override public int read(byte[] bytes) throws IOException {
+            ClassData cls = streamOverride(object, "read([B)I");
+            if (cls != null) return integer(streamCallback(object, cls, "read", "([B)I", bytes));
+            return super.read(bytes);
+        }
+        @Override public int available() throws IOException {
+            ClassData cls = streamOverride(object, "available()I");
+            if (cls != null) return integer(streamCallback(object, cls, "available", "()I"));
+            return backing() != null ? backing().available() : 0;
+        }
+        @Override public long skip(long count) throws IOException {
+            ClassData cls = streamOverride(object, "skip(J)J");
+            if (cls != null) return (Long) streamCallback(object, cls, "skip", "(J)J", count);
+            return super.skip(count);
+        }
+        @Override public void close() throws IOException {
+            ClassData cls = streamOverride(object, "close()V");
+            if (cls != null) streamCallback(object, cls, "close", "()V");
+            else if (backing() != null) backing().close();
+        }
+        @Override public void reset() throws IOException {
+            ClassData cls = streamOverride(object, "reset()V");
+            if (cls != null) streamCallback(object, cls, "reset", "()V");
+            else if (backing() != null) backing().reset();
+            else super.reset();
+        }
+        @Override public void mark(int limit) {
+            try {
+                ClassData cls = streamOverride(object, "mark(I)V");
+                if (cls != null) streamCallback(object, cls, "mark", "(I)V", limit);
+                else if (backing() != null) backing().mark(limit);
+            } catch (IOException e) { throw new GuestThrown(e); }
+        }
+        @Override public boolean markSupported() {
+            try {
+                ClassData cls = streamOverride(object, "markSupported()Z");
+                if (cls != null) return integer(streamCallback(object, cls, "markSupported", "()Z")) != 0;
+                return backing() != null && backing().markSupported();
+            } catch (IOException e) { throw new GuestThrown(e); }
+        }
+        Object base(String key, Object[] args) throws IOException {
+            switch (key) {
+                case "read([B)I": return super.read((byte[]) args[0]);
+                case "read([BII)I": return super.read((byte[]) args[0], integer(args[1]), integer(args[2]));
+                case "skip(J)J": return super.skip((Long) args[0]);
+                case "available()I": return super.available();
+                case "close()V": super.close(); return null;
+                case "mark(I)V": super.mark(integer(args[0])); return null;
+                case "reset()V": super.reset(); return null;
+                case "markSupported()Z": return super.markSupported() ? 1 : 0;
+                default: throw new AbstractMethodError("InputStream." + key);
             }
         }
-        return CoreHost.invoke(ref.owner, key, instance, args);
+    }
+
+    private final class GuestOutput extends OutputStream {
+        private final GuestObject object;
+        GuestOutput(GuestObject object) { this.object = object; }
+        private OutputStream backing() {
+            return object.host != null && object.host.value instanceof OutputStream ?
+                    (OutputStream) object.host.value : null;
+        }
+        @Override public void write(int value) throws IOException {
+            ClassData cls = streamOverride(object, "write(I)V");
+            if (cls != null) streamCallback(object, cls, "write", "(I)V", value);
+            else if (backing() != null) backing().write(value);
+            else throw new AbstractMethodError("OutputStream.write(I)V");
+        }
+        @Override public void write(byte[] bytes, int offset, int length) throws IOException {
+            ClassData cls = streamOverride(object, "write([BII)V");
+            if (cls != null) streamCallback(object, cls, "write", "([BII)V", bytes, offset, length);
+            else if (backing() != null) backing().write(bytes, offset, length);
+            else super.write(bytes, offset, length);
+        }
+        @Override public void write(byte[] bytes) throws IOException {
+            ClassData cls = streamOverride(object, "write([B)V");
+            if (cls != null) streamCallback(object, cls, "write", "([B)V", bytes);
+            else super.write(bytes);
+        }
+        @Override public void flush() throws IOException {
+            ClassData cls = streamOverride(object, "flush()V");
+            if (cls != null) streamCallback(object, cls, "flush", "()V");
+            else if (backing() != null) backing().flush();
+        }
+        @Override public void close() throws IOException {
+            ClassData cls = streamOverride(object, "close()V");
+            if (cls != null) streamCallback(object, cls, "close", "()V");
+            else if (backing() != null) backing().close();
+        }
+        Object base(String key, Object[] args) throws IOException {
+            switch (key) {
+                case "write([B)V": super.write((byte[]) args[0]); return null;
+                case "write([BII)V": super.write((byte[]) args[0], integer(args[1]), integer(args[2])); return null;
+                case "flush()V": super.flush(); return null;
+                case "close()V": super.close(); return null;
+                default: throw new AbstractMethodError("OutputStream." + key);
+            }
+        }
     }
 
     private LcduiHost.State uiRef(Object instance) {

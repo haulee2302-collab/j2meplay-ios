@@ -19,6 +19,85 @@ public final class AtomicProbe extends MIDlet {
         if (unconditional) lifecycle += 100;
         notifyDestroyed();
     }
+    public static int loaderProbe() throws Exception {
+        ClassLoader loader = AtomicProbe.class.getClassLoader();
+        if (loader == null || loader != ProbeInput.class.getClassLoader()) return -1;
+        if (String.class.getClassLoader() != null) return -2;
+        if (loader.loadClass("AtomicProbe") != AtomicProbe.class) return -3;
+        if (loader.getResourceAsStream("missing-resource") != null) return -4;
+        if (loader.getResourceAsStream("java/lang/System.class") != null) return -5;
+        java.io.InputStream in = loader.getResourceAsStream("AtomicProbe.class");
+        if (in == null || in.read() != 202) return -6;
+        in.close();
+        try { loader.loadClass("missing.Class"); return -7; }
+        catch (ClassNotFoundException expected) {}
+        return 42;
+    }
+
+    static class ProbeInput extends java.io.InputStream {
+        int pos;
+        public int read() { return pos < 3 ? 250 + pos++ : -1; }
+    }
+
+    static class BulkInput extends ProbeInput {
+        public int read(byte[] bytes, int offset, int length) throws java.io.IOException {
+            int n = super.read(bytes, offset, length);
+            if (n > 0) bytes[offset] = 42;
+            return n;
+        }
+    }
+
+    static class FailingInput extends java.io.InputStream {
+        public int read() throws java.io.IOException { throw new java.io.EOFException("guest EOF"); }
+    }
+
+    static class ProbeOutput extends java.io.OutputStream {
+        int count;
+        public void write(int value) { count += value & 255; }
+        public void write(byte[] bytes, int offset, int length) throws java.io.IOException {
+            super.write(bytes, offset, length);
+            count += 10;
+        }
+    }
+
+    public static int outputProbe() throws Exception {
+        ProbeOutput out = new ProbeOutput();
+        java.io.OutputStream stream = out;
+        stream.write(new byte[]{1, 2, 3});
+        if (out.count != 16) return -1;
+        java.io.DataOutputStream wrapped = new java.io.DataOutputStream(out);
+        wrapped.write(new byte[]{4, 5}, 0, 2);
+        if (out.count != 35) return -2;
+        wrapped.close();
+        return 42;
+    }
+
+    public static ClassLoader loaderIdentity() {
+        return AtomicProbe.class.getClassLoader();
+    }
+
+    public static int streamProbe() throws Exception {
+        java.io.InputStream in = new ProbeInput();
+        byte[] data = new byte[4];
+        if (in.read(data) != 3 || (data[0] & 255) != 250 || (data[2] & 255) != 252) return -1;
+        if (in.read(data) != -1 || in.read(data, 1, 0) != 0) return -2;
+        try { in.read(data, -1, 1); return -3; } catch (IndexOutOfBoundsException expected) {}
+        try { in.read((byte[]) null); return -4; } catch (NullPointerException expected) {}
+        in = new BulkInput();
+        if (in.read(data) != 3 || data[0] != 42) return -5;
+        java.io.DataInputStream wrapped = new java.io.DataInputStream(new BulkInput());
+        wrapped.readFully(data, 1, 3);
+        if (data[1] != 42 || (data[3] & 255) != 252) return -6;
+        if (wrapped.read() != -1) return -7;
+        in = new ProbeInput();
+        if (in.skip(2) != 2 || in.read() != 252 || in.available() != 0 || in.markSupported()) return -8;
+        try { new FailingInput().read(data); return -9; }
+        catch (java.io.EOFException expected) {}
+        try { new java.io.DataInputStream(new FailingInput()).readByte(); return -10; }
+        catch (java.io.EOFException expected) {}
+        return 42;
+    }
+
     public static int lifecycle() { return lifecycle; }
 
     static final class ProbeCanvas extends Canvas {

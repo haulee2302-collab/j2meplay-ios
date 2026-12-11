@@ -6,7 +6,7 @@ import java.util.*;
 /** Restricted Java library bindings for interpreted classes. */
 final class CoreHost {
     private static final Set<String> TYPES = new HashSet<>(Arrays.asList(
-            "java/lang/Object", "java/lang/Class", "java/lang/System",
+            "java/lang/Object", "java/lang/Class", "java/lang/ClassLoader", "java/lang/System",
             "java/lang/String", "java/lang/StringBuilder", "java/lang/StringBuffer",
             "java/lang/Math", "java/lang/Integer", "java/lang/Long", "java/lang/Boolean",
             "java/lang/Byte", "java/lang/Short", "java/lang/Character", "java/lang/Float",
@@ -16,7 +16,7 @@ final class CoreHost {
             "java/lang/IllegalStateException", "java/lang/ArithmeticException",
             "java/lang/IndexOutOfBoundsException", "java/lang/ArrayIndexOutOfBoundsException",
             "java/lang/StringIndexOutOfBoundsException", "java/lang/NumberFormatException",
-            "java/lang/ClassCastException", "java/lang/NegativeArraySizeException",
+            "java/lang/ClassCastException", "java/lang/ClassNotFoundException", "java/lang/NegativeArraySizeException",
             "java/lang/ArrayStoreException", "java/lang/InterruptedException",
             "java/lang/IllegalMonitorStateException", "java/lang/IllegalThreadStateException",
             "java/lang/Thread", "java/lang/Runnable",
@@ -91,7 +91,7 @@ final class CoreHost {
                 return target.equals(RmsHost.PREFIX + "RecordStoreException");
             if (source.startsWith("java/io/")) return target.equals("java/io/IOException");
             if (source.endsWith("Exception") && !source.equals("java/lang/Exception") &&
-                    !source.equals("java/lang/InterruptedException"))
+                    !source.equals("java/lang/InterruptedException") && !source.equals("java/lang/ClassNotFoundException"))
                 return target.equals("java/lang/RuntimeException") ||
                     (source.equals("java/lang/NumberFormatException") && target.equals("java/lang/IllegalArgumentException")) ||
                     (source.endsWith("IndexOutOfBoundsException") && target.equals("java/lang/IndexOutOfBoundsException"));
