@@ -47,6 +47,11 @@ final class GuestSession {
 
     String pollStatus(boolean render, boolean force) {
         String currentStatus = status();
+        if ("starting".equals(currentStatus)) {
+            GuestVm guest = vm;
+            if (guest == null) return "starting:open-jar";
+            return guest.hasCurrentDisplay() ? "starting:display-selected" : "starting:before-display";
+        }
         if (!"running".equals(currentStatus)) return currentStatus;
         boolean waitingForFrame = !"produced".equals(firstFrameState);
         if (render || waitingForFrame) requestFrame(force || waitingForFrame);

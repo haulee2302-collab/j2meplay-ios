@@ -50,7 +50,28 @@ final class NetworkHost implements Closeable {
         final Socket socket;
         final HttpURLConnection http; String targetHost; int targetPort;
         Link(Socket s, HttpURLConnection h) { socket = s; http = h; }
-        InputStream input() throws IOException { return socket != null ? socket.getInputStream() : http.getInputStream(); }
+        private InputStream httpInput;
+
+        synchronized InputStream input() throws IOException {
+            if (socket != null) return socket.getInputStream();
+            if (httpInput != null) return httpInput;
+
+            InputStream response = http.getInputStream();
+            int length = http.getContentLength();
+            String encoding = http.getContentEncoding();
+            // Legacy MIDlets often read a small fixed-length HTTP response with one read.
+            if (length >= 0 && length <= 64 * 1024 &&
+                    (encoding == null || "identity".equalsIgnoreCase(encoding))) {
+                byte[] body = new byte[length];
+                try (DataInputStream source = new DataInputStream(response)) {
+                    source.readFully(body);
+                }
+                httpInput = new ByteArrayInputStream(body);
+            } else {
+                httpInput = response;
+            }
+            return httpInput;
+        }
         OutputStream output() throws IOException {
             if (socket != null) return socket.getOutputStream();
             http.setDoOutput(true); return http.getOutputStream();

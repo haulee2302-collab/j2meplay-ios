@@ -1,6 +1,7 @@
 #import "JpAotPlugin.h"
 #import <JpAot/JpAot.h>
 #import <CoreVideo/CoreVideo.h>
+#import <os/log.h>
 #include <string.h>
 
 @interface JpAotTexture : NSObject <FlutterTexture>
@@ -159,7 +160,7 @@
                                              force:[args[@"force"] boolValue]];
         if (!texture.lastFrame && response && ![response isEqualToString:texture.lastStartupState]) {
             texture.lastStartupState = response;
-            if (![response hasPrefix:@"error:"]) NSLog(@"J2ME AOT startup: %@", response);
+            if (![response hasPrefix:@"error:"]) os_log(OS_LOG_DEFAULT, "J2ME AOT startup: %{public}@", response);
         }
         if (![self check:response result:result]) return;
         if ([response isEqualToString:@"closed"]) {
