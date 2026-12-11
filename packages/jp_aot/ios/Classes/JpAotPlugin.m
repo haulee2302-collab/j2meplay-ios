@@ -180,7 +180,7 @@
             [_registry textureFrameAvailable:textureId.longLongValue];
             if (firstFrame) NSLog(@"J2ME AOT first frame published (%lu bytes)", (unsigned long)data.length);
         }
-        NSMutableDictionary *state = [@{@"hasFrame": @(texture.lastFrame != nil),
+        NSMutableDictionary *state = [@{@"hasFrame": (texture.lastFrame ? @YES : @NO),
                                         @"running": @([response hasPrefix:@"running"])} mutableCopy];
         if ([args[@"pixels"] boolValue] && texture.lastFrame) {
             state[@"pixels"] = [FlutterStandardTypedData typedDataWithBytes:texture.lastFrame];
