@@ -10,6 +10,9 @@
         <pattern>java.lang.String</pattern>
         <pattern>java.lang.Character</pattern>
         <pattern>java.lang.CharSequence</pattern>
+        <!-- java.net.URL loads these protocol handlers by class name. -->
+        <pattern>com.android.okhttp.HttpHandler</pattern>
+        <pattern>com.android.okhttp.HttpsHandler</pattern>
     </forceLinkClasses>
     <resources>
         <resource>

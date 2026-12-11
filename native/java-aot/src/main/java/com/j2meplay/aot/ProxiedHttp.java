@@ -6,7 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.*;
 import javax.net.ssl.*;
 
-/** HTTP transport over a direct or explicitly routed socket, without process-wide proxy/auth state. */
+/** HTTP transport over an explicitly routed socket, without process-wide proxy/auth state. */
 final class ProxiedHttp extends HttpURLConnection {
     private final ProxyRoute route;
     private final Map<String, String> requestHeaders = new LinkedHashMap<>();
@@ -28,7 +28,7 @@ final class ProxiedHttp extends HttpURLConnection {
         if (current != null) try { current.close(); } catch (IOException ignored) {}
     }
 
-    @Override public boolean usingProxy() { return route != null; }
+    @Override public boolean usingProxy() { return true; }
 
     @Override public void setRequestProperty(String key, String value) {
         if (sent) throw new IllegalStateException("Request already sent");
@@ -65,22 +65,19 @@ final class ProxiedHttp extends HttpURLConnection {
         sent = true;
         boolean tls = "https".equalsIgnoreCase(url.getProtocol());
         int port = url.getPort() < 0 ? (tls ? 443 : 80) : url.getPort();
-        boolean forward = route != null && !tls && "http".equals(route.type);
+        boolean forward = !tls && "http".equals(route.type);
         try {
             Socket raw = new Socket(Proxy.NO_PROXY);
             socket = raw;
             if (closed) throw new IOException("HTTP connection closed");
-            if (route == null) {
-                raw.connect(new InetSocketAddress(url.getHost(), port), getConnectTimeout());
-                raw.setSoTimeout(getReadTimeout());
-            } else if (forward) route.connectProxy(raw, getConnectTimeout(), getReadTimeout());
+            if (forward) route.connectProxy(raw, getConnectTimeout(), getReadTimeout());
             else route.tunnel(raw, url.getHost(), port, getConnectTimeout(), getReadTimeout());
             if (tls) {
                 SSLSocket ssl = (SSLSocket) ((SSLSocketFactory) SSLSocketFactory.getDefault())
                         .createSocket(raw, url.getHost(), port, true);
                 socket = ssl;
                 if (closed) throw new IOException("HTTP connection closed");
-                if (route == null || route.hostnameVerifier == null) {
+                if (route.hostnameVerifier == null) {
                     // Desktop JSSE supports endpoint identification; RoboVM uses its
                     // platform verifier supplied by AotFacade instead.
                     SSLParameters parameters = ssl.getSSLParameters();
@@ -93,7 +90,7 @@ final class ProxiedHttp extends HttpURLConnection {
                     ssl.setSSLParameters(parameters);
                 }
                 ssl.startHandshake();
-                if (route != null && route.hostnameVerifier != null && !route.hostnameVerifier.verify(url.getHost(), ssl.getSession()))
+                if (route.hostnameVerifier != null && !route.hostnameVerifier.verify(url.getHost(), ssl.getSession()))
                     throw new SSLPeerUnverifiedException("HTTPS hostname verification failed");
             }
             String path = url.getFile();

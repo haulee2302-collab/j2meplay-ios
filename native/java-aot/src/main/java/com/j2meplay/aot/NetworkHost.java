@@ -111,11 +111,18 @@ final class NetworkHost implements Closeable {
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
             boolean plainHttp = "http".equalsIgnoreCase(scheme);
             diagnostics.offer((plainHttp ? "HTTP" : "HTTPS") + (route == null ? " open direct" : " open via proxy"));
-            HttpURLConnection http = plainHttp || route != null ? new ProxiedHttp(uri.toURL(), route)
-                    : (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
-            http.setConnectTimeout(10000); http.setReadTimeout(15000);
-            http.setRequestProperty("Accept-Encoding", "identity");
-            http.setInstanceFollowRedirects(false);
+            HttpURLConnection http;
+            try {
+                URL url = uri.toURL();
+                http = route == null ? (HttpURLConnection) url.openConnection(Proxy.NO_PROXY)
+                        : new ProxiedHttp(url, route);
+                http.setConnectTimeout(10000); http.setReadTimeout(15000);
+                http.setRequestProperty("Accept-Encoding", "identity");
+                http.setInstanceFollowRedirects(false);
+            } catch (IOException | RuntimeException | LinkageError e) {
+                diagnostics.offer("HTTP open failed: " + e.getClass().getSimpleName());
+                throw e;
+            }
             Link link = new Link(null, http); track(link);
             return new CoreHost.Ref(P + ("https".equalsIgnoreCase(scheme) ? "HttpsConnection" : "HttpConnection"), link);
         }
