@@ -3,14 +3,21 @@ package com.j2meplay.aot;
 import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
-import java.util.Base64;
+import javax.net.ssl.HostnameVerifier;
 
 /** Immutable proxy credentials and routing owned by a single guest. */
 final class ProxyRoute {
     final String type, host, user, password;
     final int port;
+    final HostnameVerifier hostnameVerifier;
 
     ProxyRoute(String type, String host, int port, String user, String password) {
+        this(type, host, port, user, password, null);
+    }
+
+    ProxyRoute(String type, String host, int port, String user, String password,
+               HostnameVerifier hostnameVerifier) {
+        this.hostnameVerifier = hostnameVerifier;
         if (!"http".equals(type) && !"socks5".equals(type))
             throw new IllegalArgumentException("Unsupported proxy type");
         if (host == null || host.isEmpty() || port < 1 || port > 65535 ||
@@ -28,7 +35,19 @@ final class ProxyRoute {
 
     boolean authenticated() { return !user.isEmpty() || !password.isEmpty(); }
     String authorization() {
-        return "Basic " + Base64.getEncoder().encodeToString((user + ":" + password).getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = (user + ":" + password).getBytes(StandardCharsets.UTF_8);
+        String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        StringBuilder encoded = new StringBuilder("Basic ");
+        for (int i = 0; i < bytes.length; i += 3) {
+            int a = bytes[i] & 255;
+            int b = i + 1 < bytes.length ? bytes[i + 1] & 255 : 0;
+            int c = i + 2 < bytes.length ? bytes[i + 2] & 255 : 0;
+            encoded.append(alphabet.charAt(a >>> 2));
+            encoded.append(alphabet.charAt(((a & 3) << 4) | (b >>> 4)));
+            encoded.append(i + 1 < bytes.length ? alphabet.charAt(((b & 15) << 2) | (c >>> 6)) : '=');
+            encoded.append(i + 2 < bytes.length ? alphabet.charAt(c & 63) : '=');
+        }
+        return encoded.toString();
     }
 
     void connectProxy(Socket socket, int connectTimeout, int readTimeout) throws IOException {

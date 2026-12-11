@@ -1,7 +1,6 @@
 package com.j2meplay.aot;
 
 import java.io.*;
-import java.nio.file.*;
 import java.util.*;
 
 /** MIDP RMS files are scoped to an emulator instance, with atomic snapshots. */
@@ -123,11 +122,9 @@ final class RmsHost {
                 }
                 out.flush(); raw.getFD().sync();
             }
-            try {
-                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING);
-            }
+            // RoboVM uses POSIX rename on iOS. Both files are on the same filesystem.
+            // Never remove the previous snapshot if replacement fails.
+            if (!tmp.renameTo(file)) throw new IOException("Cannot replace RMS snapshot");
         } finally { if (tmp.exists()) tmp.delete(); }
     }
     private String[] names() throws IOException {

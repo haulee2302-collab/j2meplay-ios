@@ -77,10 +77,21 @@ final class ProxiedHttp extends HttpURLConnection {
                         .createSocket(raw, url.getHost(), port, true);
                 socket = ssl;
                 if (closed) throw new IOException("HTTP connection closed");
-                SSLParameters parameters = ssl.getSSLParameters();
-                parameters.setEndpointIdentificationAlgorithm("HTTPS");
-                ssl.setSSLParameters(parameters);
+                if (route.hostnameVerifier == null) {
+                    // Desktop JSSE supports endpoint identification; RoboVM uses its
+                    // platform verifier supplied by AotFacade instead.
+                    SSLParameters parameters = ssl.getSSLParameters();
+                    try {
+                        SSLParameters.class.getMethod("setEndpointIdentificationAlgorithm", String.class)
+                                .invoke(parameters, "HTTPS");
+                    } catch (ReflectiveOperationException unavailable) {
+                        throw new SSLException("HTTPS hostname verification unavailable", unavailable);
+                    }
+                    ssl.setSSLParameters(parameters);
+                }
                 ssl.startHandshake();
+                if (route.hostnameVerifier != null && !route.hostnameVerifier.verify(url.getHost(), ssl.getSession()))
+                    throw new SSLPeerUnverifiedException("HTTPS hostname verification failed");
             }
             String path = url.getFile();
             if (path == null || path.isEmpty()) path = "/";

@@ -160,7 +160,12 @@ final class LcduiHost {
     }
     private static List<Object> commands(State s) {
         ArrayList<Object> commands = new ArrayList<>(s.commands);
-        commands.sort(Comparator.comparingInt(c -> ((Command)CoreHost.value(c)).priority));
+        Collections.sort(commands, new Comparator<Object>() {
+            @Override public int compare(Object a, Object b) {
+                return Integer.compare(((Command)CoreHost.value(a)).priority,
+                        ((Command)CoreHost.value(b)).priority);
+            }
+        });
         return commands;
     }
     void render(State s, MidpGraphics g) {

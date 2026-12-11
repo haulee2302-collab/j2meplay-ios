@@ -1,6 +1,7 @@
 package com.j2meplay.aot;
 
 import java.io.File;
+import com.android.okhttp.internal.tls.OkHostnameVerifier;
 import java.util.HashMap;
 import java.util.Map;
 import org.robovm.apple.foundation.NSObject;
@@ -27,7 +28,7 @@ public final class AotFacade extends NSObject implements AotApi {
         if (sessions.containsKey(key)) return error(new IllegalStateException("Session already exists"));
         try {
             ProxyRoute route = proxyType.toString().isEmpty() ? null : new ProxyRoute(proxyType.toString(),
-                    proxyHost.toString(), proxyPort, proxyUser.toString(), proxyPassword.toString());
+                    proxyHost.toString(), proxyPort, proxyUser.toString(), proxyPassword.toString(), OkHostnameVerifier.INSTANCE);
             sessions.put(key, new GuestSession(new File(path.toString()), width, height,
                     new File(dataDirectory.toString()), route));
             return new NSString("");

@@ -10,6 +10,7 @@ import java.util.concurrent.*;
 final class RuntimeHostCheck {
     static void run() throws Exception {
         checkRms();
+        checkAuthorization();
         checkHttp("first", "secret-one", false);
         checkHttp("second", "secret-two", true);
         checkSocks();
@@ -19,6 +20,17 @@ final class RuntimeHostCheck {
     private static void require(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);
     }
+    private static void checkAuthorization() {
+        for (String[] vector : new String[][]{{"", "", "Og=="}, {"a", "", "YTo="},
+                {"a", "b", "YTpi"}, {"user", "pass", "dXNlcjpwYXNz"}}) {
+            ProxyRoute route = new ProxyRoute("http", "localhost", 80, vector[0], vector[1]);
+            require(route.authorization().equals("Basic " + vector[2]), "Base64 proxy authorization");
+        }
+        ProxyRoute utf8 = new ProxyRoute("http", "localhost", 80, "t\u00ean", "m\u1eadt");
+        String expected = java.util.Base64.getEncoder().encodeToString("t\u00ean:m\u1eadt".getBytes(StandardCharsets.UTF_8));
+        require(utf8.authorization().equals("Basic " + expected), "UTF-8 proxy authorization");
+    }
+
     private static void checkRms() throws Exception {
         File first = Files.createTempDirectory("rms-check-a").toFile();
         File second = Files.createTempDirectory("rms-check-b").toFile();
@@ -29,10 +41,48 @@ final class RuntimeHostCheck {
             Object br = b.invoke(RmsHost.STORE, open, null, new Object[]{"game",1});
             require(a.invoke(RmsHost.STORE,"addRecord([BII)I",ar,new Object[]{new byte[]{1,2,3},0,3}).equals(1), "RMS record id");
             require(b.invoke(RmsHost.STORE,"getNumRecords()I",br,new Object[0]).equals(0), "RMS isolation");
+            a.invoke(RmsHost.STORE,"setRecord(I[BII)V",ar,new Object[]{1,new byte[]{9,8},0,2});
+            require(a.invoke(RmsHost.STORE,"addRecord([BII)I",ar,new Object[]{new byte[]{4},0,1}).equals(2), "Second RMS record id");
+            a.invoke(RmsHost.STORE,"deleteRecord(I)V",ar,new Object[]{2});
+            a.invoke(RmsHost.STORE,"setRecord(I[BII)V",ar,new Object[]{1,new byte[]{1,2,3},0,3});
+            require(a.invoke(RmsHost.STORE,"getVersion()I",ar,new Object[0]).equals(5), "RMS version");
+            require(first.listFiles().length == 1, "RMS temporary files cleaned");
             a.invoke(RmsHost.STORE,"closeRecordStore()V",ar,new Object[0]);
             RmsHost reopened = new RmsHost(first);
             Object rr = reopened.invoke(RmsHost.STORE,open,null,new Object[]{"game",0});
             require(Arrays.equals((byte[])reopened.invoke(RmsHost.STORE,"getRecord(I)[B",rr,new Object[]{1}),new byte[]{1,2,3}), "RMS persistence");
+            require(reopened.invoke(RmsHost.STORE,"getNumRecords()I",rr,new Object[0]).equals(1), "RMS deletion persisted");
+            require(reopened.invoke(RmsHost.STORE,"getNextRecordID()I",rr,new Object[0]).equals(3), "RMS next id persisted");
+            require(reopened.invoke(RmsHost.STORE,"getVersion()I",rr,new Object[0]).equals(5), "RMS version persisted");
+            File snapshot = first.listFiles()[0];
+            File legacyDir = second;
+            File legacy = new File(legacyDir, "006f006c0064.rms");
+            try (DataOutputStream out = new DataOutputStream(new FileOutputStream(legacy))) {
+                out.writeInt(0x4a505231); out.writeUTF("old"); out.writeInt(2);
+                out.writeInt(7); out.writeLong(12345L); out.writeInt(1);
+                out.writeInt(1); out.writeInt(1); out.writeByte(42);
+            }
+            Object old = b.invoke(RmsHost.STORE, open, null, new Object[]{"old",0});
+            require(Arrays.equals((byte[])b.invoke(RmsHost.STORE,"getRecord(I)[B",old,new Object[]{1}),new byte[]{42}), "Build 130 RMS format");
+            // Force an I/O failure without removing the previous valid snapshot.
+            File held = new File(first.getParentFile(), first.getName() + "-held");
+            require(first.renameTo(held), "Move RMS directory for fault injection");
+            try {
+                require(first.createNewFile(), "Block RMS directory creation");
+                try {
+                    reopened.invoke(RmsHost.STORE,"setRecord(I[BII)V",rr,new Object[]{1,new byte[]{0},0,1});
+                    throw new AssertionError("Expected RMS write failure");
+                } catch (GuestVm.GuestThrown expected) {
+                    require(Arrays.equals((byte[])reopened.invoke(RmsHost.STORE,"getRecord(I)[B",rr,new Object[]{1}),new byte[]{1,2,3}), "RMS memory rollback");
+                }
+            } finally {
+                if (first.isFile()) first.delete();
+                require(held.renameTo(first), "Restore RMS directory");
+            }
+            require(snapshot.isFile(), "RMS old snapshot preserved");
+            RmsHost afterFailure = new RmsHost(first);
+            Object saved = afterFailure.invoke(RmsHost.STORE,open,null,new Object[]{"game",0});
+            require(Arrays.equals((byte[])afterFailure.invoke(RmsHost.STORE,"getRecord(I)[B",saved,new Object[]{1}),new byte[]{1,2,3}), "RMS disk rollback");
         } finally {
             for (File dir : new File[]{first,second}) {
                 File[] files = dir.listFiles();
