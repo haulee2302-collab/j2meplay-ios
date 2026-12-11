@@ -61,7 +61,7 @@ public final class GuestJar implements Closeable {
     boolean hasClass(String internalName) { return entries.containsKey(internalName + ".class"); }
 
     public byte[] resource(String name) throws IOException {
-        return read(name.startsWith("/") ? name.substring(1) : name);
+        String normalized = name.replace('\\', '/').replaceAll("/+", "/"); return read(normalized.startsWith("/") ? normalized.substring(1) : normalized);
     }
 
     private byte[] read(String name) throws IOException {

@@ -22,11 +22,14 @@ public final class AotFacade extends NSObject implements AotApi {
         }
     }
 
-    @Override public NSString startSession(NSString id, NSString path, int width, int height) {
+    @Override public NSString startSession(NSString id, NSString path, NSString dataDirectory, int width, int height, NSString proxyType, NSString proxyHost, int proxyPort, NSString proxyUser, NSString proxyPassword) {
         String key = id.toString();
         if (sessions.containsKey(key)) return error(new IllegalStateException("Session already exists"));
         try {
-            sessions.put(key, new GuestSession(new File(path.toString()), width, height));
+            ProxyRoute route = proxyType.toString().isEmpty() ? null : new ProxyRoute(proxyType.toString(),
+                    proxyHost.toString(), proxyPort, proxyUser.toString(), proxyPassword.toString());
+            sessions.put(key, new GuestSession(new File(path.toString()), width, height,
+                    new File(dataDirectory.toString()), route));
             return new NSString("");
         } catch (Exception | LinkageError failure) {
             return error(failure);

@@ -5,6 +5,8 @@ import java.util.Random;
 
 public final class GuestVmCheck {
     public static void main(String[] args) throws Exception {
+        checkImageAtlas();
+        RuntimeHostCheck.run();
         File fixture = new File(args[0]);
         try (GuestVm first = new GuestVm(fixture); GuestVm second = new GuestVm(fixture)) {
             if (!"AtomicProbe".equals(first.entryClass())) throw new AssertionError("Manifest");
@@ -59,6 +61,21 @@ public final class GuestVmCheck {
         System.out.println("PASS: JAR bytecode, numeric types, primitive and typed reference arrays, multidimensional arrays, array exceptions, switches, atomic array, Random, inheritance, isolated static fields, MIDlet lifecycle, Canvas pixels, input and asynchronous sessions");
     }
 
+    private static void checkImageAtlas() throws Exception {
+        java.awt.image.BufferedImage source = new java.awt.image.BufferedImage(14, 3123, java.awt.image.BufferedImage.TYPE_INT_ARGB);
+        source.setRGB(13, 3122, 0xff123456);
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(source, "png", bytes);
+        MidpImage image = MidpImage.decode(bytes.toByteArray());
+        if (image.width != 14 || image.height != 3123 || image.pixels[image.pixels.length - 1] != 0xff123456)
+            throw new AssertionError("Tall PNG atlas");
+        MidpImage region = MidpImage.region(image, 13, 3122, 1, 1, 0);
+        if (region.pixels[0] != 0xff123456) throw new AssertionError("Atlas region");
+        try {
+            new MidpImage(16384, 16384, false);
+            throw new AssertionError("Image allocation limit");
+        } catch (IllegalArgumentException expected) {}
+    }
     private static long randomMethods(long seed) {
         Random r = new Random(seed);
         long result = r.nextInt(97);

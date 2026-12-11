@@ -4,7 +4,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @protocol JpAotApi
 - (int)runProbeAtPath:(NSString *)path;
-- (NSString *)startSession:(NSString *)session path:(NSString *)path width:(int)width height:(int)height;
+- (NSString *)startSession:(NSString *)session path:(NSString *)path dataDirectory:(NSString *)dataDirectory width:(int)width height:(int)height proxyType:(NSString *)proxyType proxyHost:(NSString *)proxyHost proxyPort:(int)proxyPort proxyUser:(NSString *)proxyUser proxyPassword:(NSString *)proxyPassword;
 - (NSString *)pollSession:(NSString *)session render:(BOOL)render force:(BOOL)force;
 - (nullable NSData *)takeFrame:(NSString *)session;
 - (NSString *)keySession:(NSString *)session code:(int)code down:(BOOL)down;

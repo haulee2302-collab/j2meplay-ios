@@ -9,8 +9,8 @@ public interface AotApi extends ObjCProtocol {
     @Method(selector = "runProbeAtPath:")
     int runProbe(NSString path);
 
-    @Method(selector = "startSession:path:width:height:")
-    NSString startSession(NSString id, NSString path, int width, int height);
+    @Method(selector = "startSession:path:dataDirectory:width:height:proxyType:proxyHost:proxyPort:proxyUser:proxyPassword:")
+    NSString startSession(NSString id, NSString path, NSString dataDirectory, int width, int height, NSString proxyType, NSString proxyHost, int proxyPort, NSString proxyUser, NSString proxyPassword);
 
     @Method(selector = "pollSession:render:force:")
     NSString pollSession(NSString id, boolean render, boolean force);

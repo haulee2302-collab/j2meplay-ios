@@ -13,9 +13,15 @@ final class GuestSession {
     private volatile String status = "starting";
     private volatile boolean stopped;
     private boolean rendering, forceNext;
-    private GuestVm vm;
+    private volatile GuestVm vm;
 
     GuestSession(File path, int width, int height) {
+        this(path, width, height, new File(path.getParentFile(), "rms-" + path.getName()));
+    }
+    GuestSession(File path, int width, int height, File dataDirectory) {
+        this(path, width, height, dataDirectory, null);
+    }
+    GuestSession(File path, int width, int height, File dataDirectory, ProxyRoute route) {
         worker = new ThreadPoolExecutor(1, 1, 0, TimeUnit.MILLISECONDS,
                 new ArrayBlockingQueue<Runnable>(128), task -> {
                     Thread thread = new Thread(task, "J2ME-guest");
@@ -23,13 +29,18 @@ final class GuestSession {
                     return thread;
                 });
         submit(() -> {
-            vm = new GuestVm(path, width, height);
+            vm = new GuestVm(path, width, height, dataDirectory, route);
             vm.startMidlet();
             updateStatus();
         });
     }
 
-    String status() { return status; }
+    String status() {
+        GuestVm current = vm;
+        Throwable failure = current == null ? null : current.workerFailure();
+        if (failure != null && !stopped) status = "error:" + failure;
+        return status;
+    }
     byte[] takeFrame() { return frame.getAndSet(null); }
 
     synchronized void requestFrame(boolean force) {

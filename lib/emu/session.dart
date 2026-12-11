@@ -73,12 +73,10 @@ class EmuSession extends ChangeNotifier {
       }
       final file = await EmuStore.jarFile(inst.jarId);
       if (_stopped) return;
-      if (inst.proxy != null) {
-        _finish('Java AOT chưa hỗ trợ proxy cho game. Hãy bỏ proxy để kiểm thử.', err: true);
-        return;
-      }
       final id = await JpAot.channel.invokeMethod<int>('start', {
         'path': file.path,
+        'dataDirectory': (await EmuStore.instanceDir(inst.id)).path,
+        'proxy': inst.proxy?.toJson(),
         'width': inst.width,
         'height': inst.height,
       });

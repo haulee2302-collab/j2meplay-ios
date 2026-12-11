@@ -93,8 +93,9 @@
     NSString *method = call.method;
     if ([method isEqualToString:@"start"]) {
         NSString *path = args[@"path"];
+        NSString *dataDirectory = args[@"dataDirectory"];
         int width = [args[@"width"] intValue], height = [args[@"height"] intValue];
-        if (![path isKindOfClass:NSString.class] || width < 1 || height < 1 ||
+        if (![path isKindOfClass:NSString.class] || ![dataDirectory isKindOfClass:NSString.class] || width < 1 || height < 1 ||
             width > 2048 || height > 2048) {
             result([self failure:@"Invalid JAR or screen dimensions"]);
             return;
@@ -108,7 +109,22 @@
         texture.session = NSUUID.UUID.UUIDString;
         texture.width = width;
         texture.height = height;
-        NSString *response = [_runtime startSession:texture.session path:path width:width height:height];
+        NSDictionary *proxy = [args[@"proxy"] isKindOfClass:NSDictionary.class] ? args[@"proxy"] : nil;
+        id proxyArgument = args[@"proxy"];
+        if (proxyArgument && proxyArgument != NSNull.null &&
+            (!proxy || ![proxy[@"type"] isKindOfClass:NSString.class] ||
+             ![@[@"http", @"socks5"] containsObject:proxy[@"type"]] ||
+             ![proxy[@"host"] isKindOfClass:NSString.class] ||
+             [proxy[@"host"] length] == 0 || ![proxy[@"port"] isKindOfClass:NSNumber.class] ||
+             [proxy[@"port"] intValue] < 1 || [proxy[@"port"] intValue] > 65535)) {
+            result([self failure:@"Invalid proxy configuration"]);
+            return;
+        }
+        NSString *proxyType = proxy ? proxy[@"type"] : @"";
+        NSString *proxyHost = [proxy[@"host"] isKindOfClass:NSString.class] ? proxy[@"host"] : @"";
+        NSString *proxyUser = [proxy[@"user"] isKindOfClass:NSString.class] ? proxy[@"user"] : @"";
+        NSString *proxyPassword = [proxy[@"pass"] isKindOfClass:NSString.class] ? proxy[@"pass"] : @"";
+        NSString *response = [_runtime startSession:texture.session path:path dataDirectory:dataDirectory width:width height:height proxyType:proxyType proxyHost:proxyHost proxyPort:[proxy[@"port"] intValue] proxyUser:proxyUser proxyPassword:proxyPassword];
         if (![self check:response result:result]) return;
         int64_t textureId = [_registry registerTexture:texture];
         _sessions[@(textureId)] = texture;
