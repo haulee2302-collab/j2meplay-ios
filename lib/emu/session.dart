@@ -1,18 +1,26 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:jp_aot/jp_aot.dart';
 
 import '../game/connection.dart';
+import '../jvm/jar.dart';
+import '../jvm/midp.dart';
+import '../jvm/vm.dart';
+import 'glyphs.dart';
+import 'net.dart';
 import 'keepalive.dart';
 import 'pip.dart';
+import 'rms_migration.dart';
 import 'store.dart';
 
+/// Phím ảo gửi vào game local (nối với Canvas MIDP ở giai đoạn sau).
 class EmuKeys implements KeyTarget {
   final void Function(String key, String phase)? onKey;
   EmuKeys([this.onKey]);
-
   @override
   bool key(String key, String phase) {
     onKey?.call(key, phase);
@@ -23,220 +31,219 @@ class EmuKeys implements KeyTarget {
   bool sendInputNow(Map<String, dynamic> payload) => true;
 }
 
-/// A local guest session owns a separate Java VM and native Flutter texture.
+/// Một giả lập đang chạy: VM + MIDP + khung hình. Giữ trong [EmuRuntime] nên vẫn chạy khi thoát màn hình game ("chạy ẩn").
 class EmuSession extends ChangeNotifier {
   final LocalInstance inst;
-  final ValueNotifier<int?> texture = ValueNotifier(null);
-  final List<String> log = [];
+  Vm? vm;
+  Midp? midp;
+  Timer? _timer, _rmsT;
+  VoidCallback? _closeNet;
   String status = 'Xin chờ';
-  bool error = false, ready = false, foreground = true;
-  int? _handle;
-  Timer? _timer;
+  bool error = false, ready = false, foreground = true, _busy = false;
+  final List<String> log = [];
+  final ValueNotifier<ui.Image?> frame = ValueNotifier(null);
   int _viewers = 0;
-  int _lastHiddenPoll = 0;
-  bool _stopped = false, _polling = false, _force = true;
-  bool _pollAgain = false;
-  bool get stopped => _stopped;
-  bool get _showLocal => _viewers > 0 && BgKeep.active;
-  bool get _showPip => Pip.wants(inst.id);
-
-  EmuSession(this.inst);
-  late final EmuKeys keys = EmuKeys(_key);
+  bool _stopped = false, _pendingFrame = false, _pendingPip = false;
+  Uint8List? _pixelBuffer;
+  bool get _showLocal => !_stopped && _viewers > 0 && BgKeep.active;
+  bool get _showPip => !_stopped && Pip.wants(inst.id);
 
   void attachViewer() {
     if (_viewers++ == 0) scheduleMicrotask(resume);
   }
 
   void detachViewer() {
-    if (_viewers > 0 && --_viewers == 0) scheduleMicrotask(suspendView);
+    if (_viewers == 0 || --_viewers != 0) return;
+    scheduleMicrotask(() {
+      if (!_stopped && _viewers == 0) {
+        _replaceFrame(null);
+        if (!_busy) _pixelBuffer = null;
+      }
+    });
   }
 
-  void _set(String message, {bool err = false}) {
-    status = message;
+  void _replaceFrame(ui.Image? image) {
+    final old = frame.value;
+    frame.value = image;
+    // RawImage giữ handle clone riêng trong render object.
+    old?.dispose();
+  }
+  bool get stopped => _stopped;
+  late final EmuKeys keys = EmuKeys((k, ph) => midp?.key(k, ph));
+  EmuSession(this.inst);
+
+  void _set(String s, {bool err = false}) {
+    status = s;
     error = err;
     notifyListeners();
   }
 
-  void _log(String message) {
-    log.add(message);
+  void _log(String s) {
+    log.add(s);
     if (log.length > 300) log.removeAt(0);
-    if (kDebugMode) debugPrint('[emu] $message');
+    if (kDebugMode) debugPrint('[emu] $s');
+  }
+
+  Future<File> _rmsFile() async => File('${(await EmuStore.instanceDir(inst.id)).path}/rms_${inst.jarId}.json');
+  static final Map<String, Future<void>> _rmsWrites = {};
+  String get _rmsKey => '${inst.id}/${inst.jarId}';
+
+  void _saveRms(Midp m) {
+    _rmsT?.cancel();
+    _rmsT = null;
+    final data = jsonEncode(m.rmsExport());
+    final key = _rmsKey;
+    final write = (_rmsWrites[key] ?? Future<void>.value()).then((_) async {
+      try {
+        await RmsMigration.save(await _rmsFile(), data);
+      } catch (e) {
+        _log('RMS: $e');
+      }
+    });
+    _rmsWrites[key] = write;
+    unawaited(write.whenComplete(() {
+      if (identical(_rmsWrites[key], write)) _rmsWrites.remove(key);
+    }));
   }
 
   Future<void> start() async {
     try {
-      _set('Đang chuẩn bị Java AOT…');
+      _set('Đang chuẩn bị game…');
       final jars = await EmuStore.listJars();
       if (_stopped) return;
-      if (!jars.any((j) => j.id == inst.jarId)) {
+      final jar = jars.where((j) => j.id == inst.jarId).toList();
+      if (jar.isEmpty) {
         _finish('Chưa chọn file JAR. Hãy mở Kho JAR để chọn game.', err: true);
         return;
       }
-      final file = await EmuStore.jarFile(inst.jarId);
+      final Uint8List bytes = await (await EmuStore.jarFile(jar.first.id)).readAsBytes();
       if (_stopped) return;
-      final id = await JpAot.channel.invokeMethod<int>('start', {
-        'path': file.path,
-        'dataDirectory': (await EmuStore.instanceDir(inst.id)).path,
-        'proxy': inst.proxy?.toJson(),
-        'width': inst.width,
-        'height': inst.height,
-      });
-      if (id == null) throw StateError('Không tạo được phiên Java AOT');
-      if (_stopped) {
-        await _closeNative(id);
+      await Glyphs.build();
+      if (_stopped) return;
+      final v = createVm(onLog: _log);
+      v.props['microedition.platform'] = 'J2ME Play';
+      v.props['microedition.encoding'] = 'UTF-8';
+      v.props['microedition.configuration'] = 'CLDC-1.1';
+      v.props['microedition.profiles'] = 'MIDP-2.0';
+      v.mainThread = v.uiThread;
+      vm = v;
+      final info = loadJar(v, bytes);
+      if (info.midletClass == null) {
+        _finish('JAR không khai báo MIDlet-1 trong MANIFEST.', err: true);
         return;
       }
-      _handle = id;
-      _set('Đang chờ khung hình Java AOT…');
-      final ms = inst.fps <= 0 ? 16 : (1000 ~/ inst.fps).clamp(8, 100).toInt();
-      _timer = Timer.periodic(Duration(milliseconds: ms), (_) => _poll());
-      await _poll();
+      final m = Midp(v, inst.width, inst.height, info.attrs);
+      m.glyphProvider = Glyphs.get;
+      m.install();
+      midp = m;
+      m.onExit = () => scheduleMicrotask(() => _finish('Game đã thoát'));
+      m.onScreen = () { if (_showLocal) notifyListeners(); };
+      _closeNet = installNet(m, inst.proxy);
+      m.onFrame = _publish;
+      await _rmsWrites[_rmsKey];
+      final rms = await RmsMigration.load(await _rmsFile());
+      if (!_stopped) m.rmsImport(rms);
+      if (_stopped) {
+        m.destroy();
+        v.stop();
+        return;
+      }
+      m.onRmsChanged = () {
+        _rmsT?.cancel();
+        _rmsT = Timer(const Duration(milliseconds: 800), () => _saveRms(m));
+      };
+      _set('Đang khởi động ${info.midletName ?? 'game'}…');
+      try {
+        final mid = v.newInstance(info.midletClass!);
+        unawaited(v.runScheduler());
+        m.start(mid);
+      } on JavaThrow catch (e) {
+        _finish('Không khởi động được game: ${v.jtoString(e.obj)}', err: true);
+        return;
+      }
+      final ms = inst.fps <= 0 ? 16 : (1000 ~/ inst.fps).clamp(8, 100);
+      _timer = Timer.periodic(Duration(milliseconds: ms), (_) {
+        m.tick();
+        if (_pendingFrame && !_busy) {
+          _publish();
+        } else if (_pendingPip && !_busy && Pip.canSend) {
+          _publish(pipOnly: true);
+        }
+      });
+      ready = true;
+      _set('Đang chạy');
     } catch (e) {
-      if (!_stopped) _finish('Không khởi động được game: $e', err: true);
+      if (!_stopped) _finish('Không mở được game: $e', err: true);
     }
   }
 
-  Future<void> _poll() async {
-    final id = _handle;
-    if (id == null || _stopped || _polling) return;
-    final local = _showLocal;
+  void _publish({bool pipOnly = false}) {
+    final m = midp;
+    if (m == null || (!_showLocal && !_showPip)) {
+      _pendingFrame = false;
+      _pendingPip = false;
+      return;
+    }
+    if (_busy) {
+      _pendingFrame = true;
+      return;
+    }
+    final local = _showLocal && !pipOnly;
     final pip = _showPip && Pip.canSend;
-    // Prepare the first frame even if the foreground view has not attached yet.
-    final render = local || _showPip || (!ready && foreground && BgKeep.active);
-    // Hidden sessions do not need repeated frame copies.
-    if (!render) {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      if (now - _lastHiddenPoll < 1000) return;
-      _lastHiddenPoll = now;
+    _pendingPip = _showPip && !pip;
+    if (!local && !pip) {
+      return;
     }
-    _polling = true;
-    final force = render && _force;
-    if (render) _force = false;
-    try {
-      final state = await JpAot.channel.invokeMapMethod<String, dynamic>('poll', {
-        'id': id,
-        'render': render,
-        'force': force,
-        'pixels': pip,
-      });
-      if (_stopped || _handle != id) return;
-      if (state?['closed'] == true) {
-        _finish('Phiên game đã đóng. Hãy mở lại game.', err: true);
-        return;
+    if (!pipOnly) _pendingFrame = false;
+    final w = m.width, h = m.height, px = m.screen.px;
+    // Bộ đệm riêng cho decode; không ghi lại trong lúc decode đang chạy.
+    final out = _pixelBuffer ??= Uint8List(w * h * 4);
+    // Màn MIDP luôn đục (nền trắng, các phép vẽ giữ alpha 255).
+    // ARGB 32-bit trên iOS little-endian có sẵn thứ tự byte BGRA.
+    out.setRange(0, out.length, px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes));
+    if (pip) Pip.send(Uint8List.fromList(out), w, h, bgra: true);
+    if (!local) return;
+    _busy = true;
+    ui.decodeImageFromPixels(out, w, h, ui.PixelFormat.bgra8888, (img) {
+      _busy = false;
+      if (_showLocal) {
+        _replaceFrame(img);
+      } else {
+        img.dispose();
+        _pixelBuffer = null;
       }
-      if (state?['ended'] == true) {
-        _finish('Game đã thoát');
-        return;
-      }
-      if (state?['hasFrame'] == true) {
-        if (texture.value == null) texture.value = id;
-        if (!ready) {
-          ready = true;
-          _set('Đang chạy');
-        }
-      } else if (state?['running'] == true && status != 'MIDlet đã khởi động, đang chờ màn hình…') {
-        _set('MIDlet đã khởi động, đang chờ màn hình…');
-      }
-      final pixels = state?['pixels'];
-      if (pip && pixels is Uint8List) {
-        Pip.send(pixels, inst.width, inst.height, bgra: true);
-      }
-    } catch (e) {
-      if (!_stopped) _finish('Lỗi Java AOT: $e', err: true);
-    } finally {
-      _polling = false;
-      if (_pollAgain) {
-        _pollAgain = false;
-        _lastHiddenPoll = 0;
-        unawaited(_poll());
-      }
-    }
+    });
   }
 
   void resume() {
-    if (_stopped) return;
-    _force = true;
-    if (_polling) _pollAgain = true;
-    unawaited(_poll());
+    if (!_showLocal && !_showPip) return;
+    if (_showLocal) notifyListeners();
+    _publish();
   }
 
   void suspendView() {
-    _lastHiddenPoll = 0;
-    if (_polling) _pollAgain = true;
-    unawaited(_poll());
-  }
-
-  Future<void> _input(String method, Map<String, dynamic> args) async {
-    final id = _handle;
-    if (_stopped || id == null) return;
-    try {
-      await JpAot.channel.invokeMethod<void>(method, {'id': id, ...args});
-    } catch (e) {
-      if (!_stopped) _finish('Lỗi Java AOT: $e', err: true);
-    }
-  }
-
-  static int _keyCode(String key) {
-    if (key.length == 1) return key.codeUnitAt(0);
-    return const {
-      'STAR': 42, 'HASH': 35, 'UP': -1, 'DOWN': -2, 'LEFT': -3,
-      'RIGHT': -4, 'OK': -5, 'SOFT1': -6, 'SOFT2': -7,
-      'BACK': -8, 'BACKSPACE': -8,
-    }[key] ?? 0;
-  }
-
-  void _key(String key, String phase) {
-    final code = _keyCode(key);
-    if (code == 0) return;
-    if (phase == 'press') {
-      unawaited(_press(code));
-    } else {
-      unawaited(_input('key', {'code': code, 'down': phase == 'down'}));
-    }
-  }
-
-  Future<void> _press(int code) async {
-    await _input('key', {'code': code, 'down': true});
-    await _input('key', {'code': code, 'down': false});
+    if (_stopped) return;
+    _replaceFrame(null);
+    if (!_busy && !_showPip) _pixelBuffer = null;
   }
 
   void pointer(String phase, int x, int y) {
-    unawaited(_input('pointer', {'phase': phase, 'x': x, 'y': y}));
+    midp?.pointer(phase, x, y);
   }
 
   void typeChar(String ch) {
-    if (ch.isNotEmpty) unawaited(_press(ch.codeUnitAt(0)));
+    midp?.typeChar(ch);
   }
 
   Future<void> saveShot() async {
-    final id = _handle;
-    if (id == null || _stopped) return;
+    final img = frame.value?.clone();
+    if (img == null) return;
     try {
-      final pixels = await JpAot.channel.invokeMethod<Uint8List>('snapshot', {'id': id});
-      if (pixels == null || _stopped) return;
-      final image = Completer<ui.Image>();
-      ui.decodeImageFromPixels(pixels, inst.width, inst.height,
-          ui.PixelFormat.bgra8888, image.complete);
-      final img = await image.future;
-      try {
-        final data = await img.toByteData(format: ui.ImageByteFormat.png);
-        if (data != null && !_stopped) {
-          await (await EmuStore.shot(inst.id)).writeAsBytes(data.buffer.asUint8List());
-          EmuRuntime.changed.value++;
-        }
-      } finally {
-        img.dispose();
-      }
-    } catch (e) {
-      _log('Ảnh chụp: $e');
-    }
-  }
-
-  Future<void> _closeNative(int id) async {
-    try {
-      await JpAot.channel.invokeMethod<void>('stop', {'id': id});
-    } catch (e) {
-      _log('Dừng Java AOT: $e');
+      final bd = await img.toByteData(format: ui.ImageByteFormat.png);
+      if (bd != null) { await (await EmuStore.shot(inst.id)).writeAsBytes(bd.buffer.asUint8List()); EmuRuntime.changed.value++; }
+    } catch (_) {
+    } finally {
+      img.dispose();
     }
   }
 
@@ -247,13 +254,21 @@ class EmuSession extends ChangeNotifier {
     _stopped = true;
     _timer?.cancel();
     _timer = null;
-    final id = _handle;
-    _handle = null;
-    texture.value = null;
-    if (id != null) unawaited(_closeNative(id));
+    _closeNet?.call();
+    _closeNet = null;
+    if (_rmsT != null && midp != null) _saveRms(midp!);
+    midp?.destroy();
+    vm?.stop();
+    vm = null;
+    midp = null;
     ready = false;
-    if (err) _log(message);
-    _set(message, err: err);
+    _pendingFrame = false;
+    _pendingPip = false;
+    _pixelBuffer = null;
+    _replaceFrame(null);
+    status = message;
+    error = err;
+    notifyListeners();
     if (identical(EmuRuntime.sessions[inst.id], this)) {
       EmuRuntime.sessions.remove(inst.id);
       EmuRuntime.changed.value++;
@@ -261,6 +276,7 @@ class EmuSession extends ChangeNotifier {
   }
 }
 
+/// Danh sách giả lập đang chạy (theo id).
 class EmuRuntime {
   static final Map<String, EmuSession> sessions = {};
   static final ValueNotifier<int> changed = ValueNotifier(0);
@@ -270,7 +286,7 @@ class EmuRuntime {
     if (s == null) {
       s = EmuSession(inst);
       sessions[inst.id] = s;
-      unawaited(s.start());
+      s.start();
       changed.value++;
     }
     s.foreground = true;

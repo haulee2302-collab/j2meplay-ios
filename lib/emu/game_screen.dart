@@ -1,3 +1,4 @@
+import 'screens_ui.dart';
 import 'package:flutter/material.dart';
 
 import '../game/keypad.dart';
@@ -188,16 +189,17 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                         child: LayoutBuilder(builder: (ctx, box) {
                           void touch(String ph, Offset p) => s.pointer(ph, (p.dx / box.maxWidth * inst.width).clamp(0, inst.width - 1).toInt(), (p.dy / box.maxHeight * inst.height).clamp(0, inst.height - 1).toInt());
                           return EmuFrameView(session: s, builder: (_) => Stack(fit: StackFit.expand, children: [
-                            if (s.texture.value != null)
+                            if (s.frame.value != null)
                               Listener(
                                 behavior: HitTestBehavior.opaque,
                                 onPointerDown: (e) => touch('down', e.localPosition),
                                 onPointerMove: (e) => touch('move', e.localPosition),
                                 onPointerUp: (e) => touch('up', e.localPosition),
                                 onPointerCancel: (e) => touch('up', e.localPosition),
-                                child: Texture(textureId: s.texture.value!, filterQuality: Jp.fq),
+                                child: RawImage(image: s.frame.value, fit: BoxFit.fill, filterQuality: Jp.fq),
                               ),
-                            if (s.texture.value == null || s.error)
+                            if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: s.midp!)),
+                            if ((s.frame.value == null && s.midp?.form == null) || s.error)
                               Container(
                                 color: Jp.surface,
                                 alignment: Alignment.center,

@@ -46,7 +46,7 @@ class _EmuFrameViewState extends State<EmuFrameView> {
   @override
   Widget build(BuildContext context) => RepaintBoundary(
         child: ValueListenableBuilder(
-          valueListenable: widget.session.texture,
+          valueListenable: widget.session.frame,
           builder: (context, _, __) => widget.builder(context),
         ),
       );

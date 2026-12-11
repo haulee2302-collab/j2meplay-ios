@@ -7,4 +7,3 @@ pubspec.lock
 ios/Pods/
 ios/.symlinks/
 *.ipa
-packages/jp_aot/ios/Frameworks/
