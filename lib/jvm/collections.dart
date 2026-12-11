@@ -4,7 +4,9 @@ import 'vm.dart';
 class _Iter {
   final List<dynamic> items;
   int i = 0;
-  _Iter(this.items);
+  final Map<dynamic, dynamic>? backing;
+  int last = -1;
+  _Iter(this.items, [this.backing]);
 }
 
 /// java.util: List/ArrayList/LinkedList, Map/HashMap, Set/HashSet, Iterator, Collections, Arrays.
@@ -20,9 +22,18 @@ void installCollections(Vm vm) {
   vm.reg('java/util/\$Iter', 'next', '()Ljava/lang/Object;', (v, t, a) {
     final e = (a[0] as JObject).native as _Iter;
     if (e.i >= e.items.length) throw v.ex('java/util/NoSuchElementException');
+    e.last = e.i;
     return e.items[e.i++];
   });
-  vm.reg('java/util/\$Iter', 'remove', '()V', (v, t, a) => null);
+  vm.reg('java/util/\$Iter', 'remove', '()V', (v, t, a) {
+    final e = (a[0] as JObject).native as _Iter;
+    final backing = e.backing;
+    if (backing == null) return null;
+    if (e.last < 0) throw v.ex('java/lang/IllegalStateException');
+    backing.remove(e.items[e.last]);
+    e.last = -1;
+    return null;
+  });
   JObject iter(List<dynamic> l) => vm.box('java/util/\$Iter', _Iter(l));
 
   vm.defClass('java/util/Collection', null, isInterface: true);
@@ -140,6 +151,19 @@ void installCollections(Vm vm) {
   vm.reg(HS, 'isEmpty', '()Z', (v, t, a) => mp(a[0]).isEmpty ? 1 : 0);
   vm.reg(HS, 'clear', '()V', (v, t, a) { mp(a[0]).clear(); return null; });
   vm.reg(HS, 'iterator', '()Ljava/util/Iterator;', (v, t, a) => iter(mp(a[0]).keys.toList()));
+
+  const tableKeys = 'java/util/\$HashtableKeys';
+  vm.defClass(tableKeys, HS);
+  vm.reg('java/util/Hashtable', 'keySet', '()Ljava/util/Set;', (v, t, a) {
+    return v.box(tableKeys, mp(a[0]));
+  });
+  vm.reg(tableKeys, 'add', '(Ljava/lang/Object;)Z', (v, t, a) {
+    throw v.ex('java/lang/UnsupportedOperationException');
+  });
+  vm.reg(tableKeys, 'iterator', '()Ljava/util/Iterator;', (v, t, a) {
+    final table = mp(a[0]);
+    return v.box('java/util/\$Iter', _Iter(table.keys.toList(), table));
+  });
 
   // HashMap
   for (final HM in ['java/util/HashMap']) {

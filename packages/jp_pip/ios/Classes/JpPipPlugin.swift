@@ -9,10 +9,12 @@ import UserNotifications
 
 public class JpPipPlugin: NSObject, FlutterPlugin {
   private var impl: Any?
+  private var channel: FlutterMethodChannel?
 
   public static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(name: "jp_pip", binaryMessenger: registrar.messenger())
     let instance = JpPipPlugin()
+    instance.channel = channel
     registrar.addMethodCallDelegate(instance, channel: channel)
   }
 
@@ -44,7 +46,11 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
       result(call.method == "supported" ? false : nil)
       return
     }
-    if impl == nil { impl = PipImpl() }
+    if impl == nil {
+      let pip = PipImpl()
+      pip.onStopped = { [weak self] in self?.channel?.invokeMethod("didStop", arguments: nil) }
+      impl = pip
+    }
     let p = impl as! PipImpl
     switch call.method {
     case "supported":
@@ -61,8 +67,10 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
         p.push(data.data, w, h, bgra: (args["bgra"] as? Bool) ?? false)
         result(nil)
       }
+    case "isActive":
+      DispatchQueue.main.async { result(p.pip?.isPictureInPictureActive ?? false) }
     case "start":
-      DispatchQueue.main.async { result(p.start()) }
+      DispatchQueue.main.async { p.start(result) }
     case "stop":
       DispatchQueue.main.async {
         p.pip?.stopPictureInPicture()
@@ -86,11 +94,50 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
   private var pixelPool: CVPixelBufferPool?
   private var poolWidth = 0, poolHeight = 0
   var pip: AVPictureInPictureController?
+  var onStopped: (() -> Void)?
 
-  func start() -> Bool {
-    guard let p = pip, p.isPictureInPicturePossible else { return false }
-    p.startPictureInPicture()
-    return true
+  private var startResult: FlutterResult?
+  private var startDeadline: DispatchTime = .now()
+  private var startIssued = false
+
+  func start(_ result: @escaping FlutterResult) {
+    guard let p = pip, startResult == nil else { result(false); return }
+    if p.isPictureInPictureActive { result(true); return }
+    startResult = result
+    startDeadline = .now() + 2
+    startIssued = false
+    checkStart(p)
+  }
+
+  private func checkStart(_ controller: AVPictureInPictureController) {
+    guard pip === controller, startResult != nil else { return }
+    if DispatchTime.now() >= startDeadline {
+      finishStart(false)
+      return
+    }
+    if !startIssued && controller.isPictureInPicturePossible {
+      startIssued = true
+      controller.startPictureInPicture()
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak controller] in
+      guard let controller = controller else { return }
+      self?.checkStart(controller)
+    }
+  }
+
+  private func finishStart(_ started: Bool) {
+    let result = startResult
+    startResult = nil
+    result?(started)
+  }
+
+  func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
+    if pip === controller { finishStart(true) }
+  }
+
+  func pictureInPictureController(_ controller: AVPictureInPictureController,
+                                  failedToStartPictureInPictureWithError error: Error) {
+    if pip === controller { finishStart(false) }
   }
 
   private func keyWindow() -> UIWindow? {
@@ -115,7 +162,6 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
     } catch {}
     guard let win = keyWindow() else { return false }
     let host = UIView(frame: CGRect(x: 0, y: 0, width: 160, height: 120))
-    host.alpha = 0.02
     host.isUserInteractionEnabled = false
     let layer = AVSampleBufferDisplayLayer()
     layer.frame = host.bounds
@@ -133,7 +179,12 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
     return true
   }
 
+  func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
+    if pip === controller { onStopped?() }
+  }
+
   func teardown() {
+    finishStart(false)
     pip?.stopPictureInPicture()
     pip = nil
     displayLayer?.removeFromSuperlayer()

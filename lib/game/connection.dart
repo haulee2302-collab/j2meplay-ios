@@ -10,6 +10,7 @@ import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/io.dart';
 
 import '../api.dart';
+import '../emu/pip.dart';
 import 'jpc.dart';
 import 'metal.dart';
 
@@ -84,6 +85,30 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   int? get textureId => _metalReady ? _metal?.id : null;
   bool get hasFrame => textureId != null || frameImage.value != null;
   bool get hasLiveFrame => firstFrame && hasFrame;
+
+  Future<void> sendPipFrame(String target) async {
+    if (_stopped || !hasLiveFrame || !Pip.wants(target) || !Pip.canSend) return;
+    final epoch = _renderEpoch;
+    final metal = _metalReady ? _metal : null;
+    if (metal != null) {
+      final frame = await metal.pipFrame();
+      if (frame != null && !_stopped && epoch == _renderEpoch && identical(metal, _metal)) {
+        await Pip.send(target, frame.pixels, frame.width, frame.height, bgra: true);
+      }
+      return;
+    }
+    final image = frameImage.value?.clone();
+    if (image == null) return;
+    try {
+      final data = await image.toByteData(format: ui.ImageByteFormat.rawStraightRgba);
+      if (data != null && !_stopped && epoch == _renderEpoch) {
+        await Pip.send(target, data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+            image.width, image.height);
+      }
+    } finally {
+      image.dispose();
+    }
+  }
   Access? access;
 
   final Api _api = Api.instance;

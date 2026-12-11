@@ -91,25 +91,19 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
 
   void _t() { if (mounted) setState(() {}); }
 
-  Future<void> _togglePip() async {
-    setState(() => menu = false);
-    final on = !Pip.enabled;
-    final ok = await Pip.set(on, _inst.id);
+  bool _openingPip = false;
+
+  Future<void> _openPip() async {
+    if (_openingPip || !s.ready) return;
+    setState(() { menu = false; _openingPip = true; });
+    final started = await Pip.open(_inst.id, s.primePip, auto: Pip.enabled);
     if (!mounted) return;
-    if (!ok) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Thiết bị không hỗ trợ hình trong hình (cần iOS 15 trở lên)')));
-      return;
+    setState(() => _openingPip = false);
+    if (!started) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Không mở được hình trong hình trên thiết bị này'),
+      ));
     }
-    if (on) {
-      s.resume();
-      final started = await Pip.startNow();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(started ? 'Đã bật hình trong hình' : 'Đã bật. Rời app sẽ tự vào hình trong hình')));
-      }
-    } else {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã tắt hình trong hình')));
-    }
-    setState(() {});
   }
 
   @override
@@ -163,6 +157,12 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
               tooltip: 'Bàn phím iOS',
               onPressed: () => _kb.currentState?.toggle(),
               icon: JpIcon(JpIcons.toolKeyboard, size: 20, color: _title),
+            ),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Hình trong hình',
+              onPressed: s.ready && !_openingPip ? _openPip : null,
+              icon: JpIcon(JpIcons.screen, size: 20, color: _title),
             ),
             IconButton(
               visualDensity: VisualDensity.compact,
@@ -224,7 +224,6 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(color: Jp.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: Jp.line), boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 10, offset: Offset(0, 3))]),
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
-                      _toolItem(Pip.enabled ? 'Tắt hình trong hình' : 'Bật hình trong hình', JpIcons.screen, _togglePip),
                       _toolItem('Khởi động lại', JpIcons.restart2, _restart),
                       _toolItem('Cấu hình', JpIcons.tune, _config),
                       _toolItem('Tắt giả lập', JpIcons.power, () { EmuRuntime.close(inst.id); LocalFloats.close(inst.id); Navigator.pop(context); }, danger: true),

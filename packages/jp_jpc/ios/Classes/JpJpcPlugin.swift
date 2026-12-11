@@ -94,6 +94,16 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                     DispatchQueue.main.async { result(self.failure(error)) }
                 }
             }
+        case "pipFrame":
+            guard let id = (call.arguments as? NSNumber)?.int64Value,
+                  let buffer = sessions[id]?.texture.copyPixelBuffer()?.takeRetainedValue() else {
+                result(nil)
+                return
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let frame = Self.copyPipFrame(buffer)
+                DispatchQueue.main.async { result(frame) }
+            }
         case "close":
             if let id = (call.arguments as? NSNumber)?.int64Value,
                sessions.removeValue(forKey: id) != nil {
@@ -103,6 +113,25 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
         default:
             result(FlutterMethodNotImplemented)
         }
+    }
+
+    private static func copyPipFrame(_ buffer: CVPixelBuffer) -> [Any]? {
+        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+        let width = CVPixelBufferGetWidth(buffer)
+        let height = CVPixelBufferGetHeight(buffer)
+        let stride = CVPixelBufferGetBytesPerRow(buffer)
+        let rowBytes = width * 4
+        var data = Data(count: rowBytes * height)
+        data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            guard let dest = bytes.baseAddress else { return }
+            for y in 0..<height {
+                dest.advanced(by: y * rowBytes).copyMemory(from: base.advanced(by: y * stride),
+                                                          byteCount: rowBytes)
+            }
+        }
+        return [width, height, FlutterStandardTypedData(bytes: data)]
     }
 
     private func failure(_ error: Error) -> FlutterError {

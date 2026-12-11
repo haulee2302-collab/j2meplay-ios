@@ -10,12 +10,13 @@ class Pip {
   static String target = '';
   static int _last = 0;
   static bool _ready = false;
+  static bool _automatic = false;
   static bool _sending = false;
   static Future<void> _operations = Future<void>.value();
   static bool get canSend => _ready && !_sending &&
       DateTime.now().millisecondsSinceEpoch - _last >= 66;
 
-  static bool wants(String id) => enabled && Platform.isIOS && id == target;
+  static bool wants(String id) => _ready && id == target;
 
   // Các thao tác setup/stop/focus phải hoàn tất theo đúng thứ tự gọi.
   static Future<T> _enqueue<T>(Future<T> Function() operation) {
@@ -26,53 +27,67 @@ class Pip {
 
   static Future<void> load() async {
     if (!Platform.isIOS) return;
+    JpPip.onStopped(() {
+      final id = target;
+      _enqueue(() async {
+        if (target == id && !_automatic && !await JpPip.isActive()) {
+          await _release(id);
+        }
+      });
+    });
     final p = await SharedPreferences.getInstance();
     enabled = p.getBool('pip') ?? false;
   }
 
-  /// Bật/tắt. Trả về false nếu thiết bị không hỗ trợ.
-  static Future<bool> set(bool v, String id) => _enqueue(() async {
-    if (!Platform.isIOS) return false;
-    if (v) {
-      final ok = await JpPip.setup(auto: true);
-      if (!ok) return false;
-      _ready = true;
-      target = id;
-      _last = 0;
-    } else {
-      _ready = false;
-      await JpPip.stop();
-      await JpPip.dispose();
+  /// Mở PiP từ nút bấm sau khi đã gửi khung hình của đúng phiên.
+  static Future<bool> open(
+    String id,
+    Future<void> Function() prime, {
+    bool auto = false,
+  }) => _enqueue(() async {
+    if (!Platform.isIOS || !await JpPip.setup(auto: auto)) return false;
+    target = id;
+    _ready = true;
+    _automatic = auto;
+    _last = 0;
+    try {
+      await prime();
+      if (await JpPip.start()) return true;
+    } catch (_) {
+      // Phiên có thể đóng trong lúc lấy khung hình.
     }
-    enabled = v;
-    final p = await SharedPreferences.getInstance();
-    await p.setBool('pip', v);
-    return true;
+    await _release(id);
+    return false;
   });
 
-  /// Đặt giả lập mà PiP sẽ hiển thị (giả lập vừa mở).
+  static Future<void> release(String id) => _enqueue(() => _release(id));
+
+  static Future<void> _release(String id) async {
+    if (target != id) return;
+    target = '';
+    _ready = false;
+    _automatic = false;
+    await JpPip.dispose();
+  }
+
+  /// Đặt giả lập mà PiP sẽ hiển thị khi đã bật chế độ tự động.
   static Future<void> focus(String id) => _enqueue(() async {
-    if (!Platform.isIOS) return;
+    if (!Platform.isIOS || !enabled || (_ready && !_automatic)) return;
     if (target != id) _last = 0;
     target = id;
-    if (enabled && !_ready) _ready = await JpPip.setup(auto: true);
+    if (!_ready) _ready = await JpPip.setup(auto: true);
+    _automatic = _ready;
   });
 
-  static void send(Uint8List pixels, int w, int h, {bool bgra = false}) async {
-    if (!canSend) return;
+  static Future<void> send(String id, Uint8List pixels, int w, int h,
+      {bool bgra = false}) async {
+    if (!wants(id) || !canSend) return;
     _last = DateTime.now().millisecondsSinceEpoch;
     _sending = true;
     try {
       await JpPip.frame(pixels, w, h, bgra: bgra);
-    } catch (_) {
-      // PiP có thể bị đóng từ iOS trong lúc gửi khung hình.
     } finally {
       _sending = false;
     }
   }
-
-  static Future<bool> startNow() => _enqueue(() async {
-    if (!enabled || !_ready) return false;
-    return JpPip.start();
-  });
 }

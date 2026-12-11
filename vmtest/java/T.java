@@ -87,14 +87,14 @@ public class T {
         String[][] sm = new String[2][2]; sm[1][1] = "z"; p("sm", sm[1][1] + sm[0][0]);
         } catch (Throwable e) { p("SECTION 4 threw " + e); }
         try {
-        String s = "Xin chào Việt Nam";
-        p("len", s.length()); p("charAt", s.charAt(5)); p("idx", s.indexOf("Việt")); p("sub", s.substring(4, 8)); p("up", s.toUpperCase());
+        String s = "Xin chÃƒÂ o ViÃ¡Â»â€¡t Nam";
+        p("len", s.length()); p("charAt", s.charAt(5)); p("idx", s.indexOf("ViÃ¡Â»â€¡t")); p("sub", s.substring(4, 8)); p("up", s.toUpperCase());
         p("tca", new String(s.toCharArray(), 0, 3)); p("eq", "ab".equals("a" + "b") ? "y" : "n"); p("cmp", "apple".compareTo("banana"));
         p("hash", "hello".hashCode()); p("val", String.valueOf(3.5)); p("trim", "  q ".trim() + "|");
         StringBuffer sb = new StringBuffer(); sb.append(1).append('c').append(2L).append("s").append(true).append(1.5).append(new char[] { 'a', 'b' }); p("sb", sb.toString());
         sb.insert(0, "[").reverse(); sb.setLength(5); sb.deleteCharAt(0); p("sb2", sb.toString());
         StringBuilder sbb = new StringBuilder("abc"); sbb.append(sbb.length()).append((Object) "o").append((String) null); p("sbb", sbb.toString());
-        p("enc", new String("Việt".getBytes("UTF-8"), "UTF-8")); p("bytes", "Việt".getBytes("UTF-8").length);
+        p("enc", new String("ViÃ¡Â»â€¡t".getBytes("UTF-8"), "UTF-8")); p("bytes", "ViÃ¡Â»â€¡t".getBytes("UTF-8").length);
         p("dec", dec("abc", 7)); p("dec0", dec("abc", 0));
         char ch = 'a'; ch += 2; ch++; p("ch", ch); p("chn", Character.isDigit('5') ? 1 : 0); p("cup", Character.toUpperCase('q'));
         p("itos", Integer.toString(-255, 16)); p("parse", Integer.parseInt("-123") + Integer.parseInt("77")); p("ltos", Long.toString(1L << 50));
@@ -138,6 +138,21 @@ public class T {
         int w = 3; w <<= 2; w ^= 5; w >>>= 1; w %= 4; p("w", w);
         long ll = 5; ll <<= 33; ll |= 3; ll >>= 1; ll *= -3; p("ll", ll);
         p("done", "ok");
+        String[] split = "a.b.".split("[.]");
+        String[] keep = "a.b.".split("[.]", -1);
+        String[] bounded = "a.b.".split("[.]", 2);
+        p("split", split.length + ":" + split[1] + ":" + keep.length + ":" + keep[2] + ":" + bounded[1]);
+        p("splitEdges", "".split("", 0).length + ":" + "ab".split("(?=a)").length
+                + ":" + "ab".split("a")[0].length() + ":" + "a.b".split("[.]", 1)[0]);
+        try { "ab".split("[", 1); } catch (java.util.regex.PatternSyntaxException e) { p("splitBadRegex", "caught"); }
+        try { "ab".split(null); } catch (NullPointerException e) { p("splitNull", "caught"); }
+        java.util.Hashtable<String, Integer> table = new java.util.Hashtable<String, Integer>();
+        java.util.Set<String> keys = table.keySet();
+        table.put("key", 1);
+        java.util.Iterator<String> keyIterator = keys.iterator();
+        p("tableKeys", keys.size() + ":" + keyIterator.next());
+        keyIterator.remove();
+        p("tableEmpty", table.isEmpty() ? 1 : 0);
         } catch (Throwable e) { p("SECTION 10 threw " + e); }
     }
 }

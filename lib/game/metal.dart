@@ -35,6 +35,13 @@ class JpcMetal {
     );
   }
 
+  Future<({int width, int height, Uint8List pixels})?> pipFrame() async {
+    final frame = await _channel.invokeListMethod<Object?>('pipFrame', id);
+    if (frame == null) return null;
+    return (width: frame[0] as int, height: frame[1] as int,
+        pixels: frame[2] as Uint8List);
+  }
+
   Future<void> close() async {
     try {
       await _channel.invokeMethod<void>('close', id);

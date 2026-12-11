@@ -37,6 +37,20 @@ class JpPip {
     } catch (_) {}
   }
 
+  static void onStopped(void Function() callback) {
+    _ch.setMethodCallHandler((call) async {
+      if (call.method == 'didStop') callback();
+    });
+  }
+
+  static Future<bool> isActive() async {
+    try {
+      return await _ch.invokeMethod<bool>('isActive') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> start() async {
     try {
       return (await _ch.invokeMethod<bool>('start')) ?? false;

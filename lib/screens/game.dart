@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../icons.dart';
 
 import '../api.dart';
+import '../emu/pip.dart';
 import '../game/connection.dart';
 import '../game/frame_view.dart';
 import '../game/keypad.dart';
@@ -71,6 +72,37 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   List<Product> products = [];
   String? toastMsg;
   Timer? _toastT;
+  Timer? _pipTimer;
+  bool _openingPip = false, _sendingPip = false;
+  late final String _pipTarget = 'rental:${widget.rental.id}:${identityHashCode(this)}';
+
+  Future<void> _openPip() async {
+    if (_openingPip || !conn.hasLiveFrame) return;
+    setState(() => _openingPip = true);
+    final started = await Pip.open(_pipTarget, () => conn.sendPipFrame(_pipTarget));
+    if (!mounted) return;
+    setState(() => _openingPip = false);
+    if (!started) {
+      _toast('Không mở được hình trong hình trên thiết bị này');
+      return;
+    }
+    _pipTimer ??= Timer.periodic(const Duration(milliseconds: 70), (_) async {
+      if (!Pip.wants(_pipTarget)) {
+        _pipTimer?.cancel();
+        _pipTimer = null;
+        return;
+      }
+      if (_sendingPip) return;
+      _sendingPip = true;
+      try {
+        await conn.sendPipFrame(_pipTarget);
+      } catch (_) {
+        // Bộ dựng hình có thể đổi trong lúc phiên kết nối lại.
+      } finally {
+        _sendingPip = false;
+      }
+    });
+  }
   final _keyboardFocus = FocusNode();
   static const _keyboardBuffer = TextEditingValue(
     text: ' ',
@@ -103,6 +135,8 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _toastT?.cancel();
+    _pipTimer?.cancel();
+    unawaited(Pip.release(_pipTarget));
     _keyboardInput.dispose();
     _keyboardFocus.dispose();
     conn.removeListener(_onConn);
@@ -112,7 +146,7 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState s) {
-    if (s == AppLifecycleState.paused) conn.pause();
+    if (s == AppLifecycleState.paused && !Pip.wants(_pipTarget)) conn.pause();
     if (s == AppLifecycleState.resumed) conn.resume();
   }
 
@@ -253,6 +287,12 @@ class _GameScreenState extends State<GameScreen> with WidgetsBindingObserver {
               if (r.deviceCode.isNotEmpty) Text(r.deviceCode, maxLines: 1, style: TextStyle(fontSize: 11, color: _headSub, fontFamily: 'Menlo', fontFamilyFallback: const ['monospace'])),
               _RentalCountdown(endsMs: r.endsMs, color: _headTimer),
             ]),
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Hình trong hình',
+              onPressed: conn.hasLiveFrame && !_openingPip ? _openPip : null,
+              icon: JpIcon(JpIcons.screen, size: 20, color: _headTitle),
+            ),
           ]),
         ),
         Divider(height: 1, color: _panelLine),

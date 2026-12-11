@@ -77,6 +77,7 @@ void installCore(Vm vm) {
     'java/lang/ArithmeticException': 'java/lang/RuntimeException',
     'java/lang/ClassCastException': 'java/lang/RuntimeException',
     'java/lang/IllegalArgumentException': 'java/lang/RuntimeException',
+    'java/util/regex/PatternSyntaxException': 'java/lang/IllegalArgumentException',
     'java/lang/NumberFormatException': 'java/lang/IllegalArgumentException',
     'java/lang/IllegalStateException': 'java/lang/RuntimeException',
     'java/lang/IllegalMonitorStateException': 'java/lang/RuntimeException',
@@ -211,6 +212,37 @@ void installCore(Vm vm) {
     return x.length - y.length;
   });
   vm.reg(S, 'concat', '(Ljava/lang/String;)Ljava/lang/String;', (v, t, a) => s(ss(a[0]) + ss(a[1])));
+  JArray splitString(List<dynamic> a, int limit) {
+    final input = ss(a[0]);
+    final regex = ss(a[1]);
+    final RegExp pattern;
+    try {
+      pattern = RegExp(regex);
+    } on FormatException catch (e) {
+      throw vm.ex('java/util/regex/PatternSyntaxException', e.message);
+    }
+    final parts = <String>[];
+    var end = 0;
+    for (final match in pattern.allMatches(input)) {
+      if (limit > 0 && parts.length == limit - 1) break;
+      if (match.start == 0 && match.end == 0) continue;
+      parts.add(input.substring(end, match.start));
+      end = match.end;
+    }
+    if (parts.isEmpty) return JArray('[Ljava/lang/String;', [s(input)]);
+    parts.add(input.substring(end));
+    if (limit == 0) {
+      while (parts.isNotEmpty && parts.last.isEmpty) {
+        parts.removeLast();
+      }
+    }
+    return JArray('[Ljava/lang/String;', parts.map(s).toList());
+  }
+
+  vm.reg(S, 'split', '(Ljava/lang/String;)[Ljava/lang/String;',
+      (v, t, a) => splitString(a, 0));
+  vm.reg(S, 'split', '(Ljava/lang/String;I)[Ljava/lang/String;',
+      (v, t, a) => splitString(a, i(a, 2)));
   vm.reg(S, 'toCharArray', '()[C', (v, t, a) => JArray('[C', ss(a[0]).codeUnits.toList()));
   vm.reg(S, 'getBytes', '()[B', (v, t, a) => JArray('[B', utf8.encode(ss(a[0])).map((e) => e.toSigned(8)).toList()));
   vm.reg(S, 'trim', '()Ljava/lang/String;', (v, t, a) => s(ss(a[0]).trim()));

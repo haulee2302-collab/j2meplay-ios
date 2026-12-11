@@ -201,7 +201,7 @@ class EmuSession extends ChangeNotifier {
     // Màn MIDP luôn đục (nền trắng, các phép vẽ giữ alpha 255).
     // ARGB 32-bit trên iOS little-endian có sẵn thứ tự byte BGRA.
     out.setRange(0, out.length, px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes));
-    if (pip) Pip.send(Uint8List.fromList(out), w, h, bgra: true);
+    if (pip) unawaited(Pip.send(inst.id, Uint8List.fromList(out), w, h, bgra: true));
     if (!local) return;
     _busy = true;
     ui.decodeImageFromPixels(out, w, h, ui.PixelFormat.bgra8888, (img) {
@@ -213,6 +213,15 @@ class EmuSession extends ChangeNotifier {
         _pixelBuffer = null;
       }
     });
+  }
+
+  Future<void> primePip() async {
+    final m = midp;
+    if (m == null || _stopped) return;
+    final pixels = m.screen.px;
+    await Pip.send(inst.id, Uint8List.fromList(
+      pixels.buffer.asUint8List(pixels.offsetInBytes, pixels.lengthInBytes),
+    ), m.width, m.height, bgra: true);
   }
 
   void resume() {
@@ -252,6 +261,7 @@ class EmuSession extends ChangeNotifier {
   void _finish(String message, {bool err = false}) {
     if (_stopped) return;
     _stopped = true;
+    unawaited(Pip.release(inst.id));
     _timer?.cancel();
     _timer = null;
     _closeNet?.call();
