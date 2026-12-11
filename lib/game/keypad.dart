@@ -8,7 +8,7 @@ import '../theme.dart';
 import 'connection.dart';
 
 /// Bàn phím ảo (bố cục như Keypad trong GameActivity.kt của Android).
-/// Trái: bảng phím [Trái OK Phải / * 0 #] ↔ [1–9 kiểu T9] (nút đổi ở góc). Phải: cần gạt 8 hướng ↔ bàn phím 4 hướng.
+/// Trái: phím mềm hoặc bàn phím số bấm nhiều lần. Phải: cần gạt hoặc các phím hướng.
 class Keypad extends StatefulWidget {
   final KeyTarget target;
   const Keypad(this.target, {super.key});
@@ -17,9 +17,9 @@ class Keypad extends StatefulWidget {
 }
 
 const _letters = {'1': '.,?!', '2': 'abc', '3': 'def', '4': 'ghi', '5': 'jkl', '6': 'mno', '7': 'pqrs', '8': 'tuv', '9': 'wxyz', '0': ' '};
-const _subs = {'1': '.,?', '2': 'ABC', '3': 'DEF', '4': 'GHI', '5': 'JKL', '6': 'MNO', '7': 'PQRS', '8': 'TUV', '9': 'WXYZ'};
+const _multiTapDelay = Duration(milliseconds: 500);
 
-/// T9: chờ 0,5 giây sau lần bấm cuối rồi gửi MỘT ký tự (1 lần = số, 2 lần = chữ đầu...).
+/// Bấm liên tiếp cùng phím để đổi chữ, rồi chốt chữ sau 0,5 giây.
 class _MultiTap {
   String key = '';
   int count = 0;
@@ -36,25 +36,26 @@ class _MultiTap {
       count = 0;
     }
     timer?.cancel();
-    timer = Timer(const Duration(milliseconds: 500), flush);
+    timer = Timer(_multiTapDelay, flush);
+  }
+
+  void hold(KeyTarget t, String k) {
+    flush();
+    t.key(k, 'down');
+    t.key(k, 'up');
   }
 
   void flush() {
     timer?.cancel();
     final t = target, k = key;
-    if (t != null && k.isNotEmpty) {
-      final cycle = _letters[k] ?? '';
-      final n = cycle.isEmpty ? 0 : count % (cycle.length + 1);
-      if (n == 0) {
-        t.key(k, 'down');
-        t.key(k, 'up');
-      } else {
-        t.sendInputNow({'type': 'text', 'text': cycle[n - 1]});
-      }
-    }
+    final taps = count;
     key = '';
     count = 0;
     target = null;
+    final cycle = _letters[k];
+    if (t != null && cycle != null) {
+      t.sendInputNow({'type': 'text', 'text': cycle[taps % cycle.length]});
+    }
   }
 }
 
@@ -89,8 +90,10 @@ class _KeypadState extends State<Keypad> {
     final t = widget.target;
     Widget key(String k, String label, {String sub = '', bool primary = false, JpIconData? icon, bool multi = false}) => Expanded(
           child: _Hold(
-            onDown: () { if (multi) { _mt.tap(t, k); } else { _mt.flush(); t.key(k, 'down'); } },
+            onDown: () { if (!multi) { _mt.flush(); t.key(k, 'down'); } },
             onUp: () { if (!multi) t.key(k, 'up'); },
+            onTap: multi ? () => _mt.tap(t, k) : null,
+            onLongPress: multi ? () => _mt.hold(t, k) : null,
             builder: (pressed) => Container(
               alignment: Alignment.center,
               decoration: BoxDecoration(
@@ -134,13 +137,14 @@ class _KeypadState extends State<Keypad> {
 
     final left = numMode
         ? [
-            row([for (final d in ['1', '2', '3']) key(d, d, sub: _subs[d]!, multi: true)]),
-            row([for (final d in ['4', '5', '6']) key(d, d, sub: _subs[d]!, multi: true)]),
-            row([for (final d in ['7', '8', '9']) key(d, d, sub: _subs[d]!, multi: true)]),
+            row([for (final d in ['1', '2', '3']) key(d, d, sub: _letters[d]!.toUpperCase(), multi: true)]),
+            row([for (final d in ['4', '5', '6']) key(d, d, sub: _letters[d]!.toUpperCase(), multi: true)]),
+            row([for (final d in ['7', '8', '9']) key(d, d, sub: _letters[d]!.toUpperCase(), multi: true)]),
+            row([key('STAR', '*'), key('0', '0', sub: '␣', multi: true), key('HASH', '#')]),
           ]
         : [
             row([key('SOFT1', '', icon: JpIcons.softKey), key('OK', 'OK', primary: true), key('SOFT2', '', icon: JpIcons.softKey)]),
-            row([key('STAR', '*'), key('0', '0', sub: '␣', multi: true), key('HASH', '#')]),
+            row([key('STAR', '*'), key('0', '0'), key('HASH', '#')]),
           ];
 
     final dp = Column(mainAxisSize: MainAxisSize.min, children: [
@@ -155,19 +159,19 @@ class _KeypadState extends State<Keypad> {
       padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Row(children: [
-          _swap(() { setState(() => numMode = !numMode); _p?.setString('keys', numMode ? 'num' : 'soft'); }),
+          _swap(() { _mt.flush(); setState(() => numMode = !numMode); _p?.setString('keys', numMode ? 'num' : 'soft'); }),
           const Spacer(),
           _swap(() { setState(() => dpad = !dpad); _p?.setString('pad', dpad ? 'dpad' : 'stick'); }),
         ]),
         const SizedBox(height: 6),
         SizedBox(
-          height: 108,
+          height: numMode ? 135 : 108,
           child: Row(children: [
             Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
               for (var i = 0; i < left.length; i++) ...[if (i > 0) const SizedBox(height: 5), left[i]],
             ])),
             const SizedBox(width: 14),
-            SizedBox(width: 112, height: 108, child: Center(child: dpad ? dp : _Joystick(t))),
+            SizedBox(width: 112, height: 108, child: Center(child: dpad ? dp : _Joystick(t, beforeInput: _mt.flush))),
           ]),
         ),
       ]),
@@ -181,8 +185,10 @@ Color get _numSub => Jp.dark ? const Color(0xFFA99BEA) : const Color(0xFF8F7FD6)
 
 class _Hold extends StatefulWidget {
   final VoidCallback onDown, onUp;
+  final VoidCallback? onTap, onLongPress;
   final Widget Function(bool pressed) builder;
-  const _Hold({required this.onDown, required this.onUp, required this.builder});
+  const _Hold({required this.onDown, required this.onUp, required this.builder,
+    this.onTap, this.onLongPress});
   @override
   State<_Hold> createState() => _HoldState();
 }
@@ -194,19 +200,36 @@ class _HoldState extends State<_Hold> {
   @override
   void dispose() { if (down) { down = false; widget.onUp(); } super.dispose(); }
   @override
-  Widget build(BuildContext context) => Listener(
+  Widget build(BuildContext context) {
+    final child = widget.builder(down);
+    if (widget.onTap != null) {
+      return GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onPointerDown: (_) => _d(),
-        onPointerUp: (_) => _u(),
-        onPointerCancel: (_) => _u(),
-        child: widget.builder(down),
+        onTapDown: (_) => _d(),
+        onTapCancel: _u,
+        onTapUp: (_) => _u(),
+        onTap: widget.onTap,
+        onLongPressStart: (_) => _d(),
+        onLongPressEnd: (_) => _u(),
+        onLongPress: widget.onLongPress,
+        child: child,
       );
+    }
+    return Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (_) => _d(),
+      onPointerUp: (_) => _u(),
+      onPointerCancel: (_) => _u(),
+      child: child,
+    );
+  }
 }
 
 /// Cần gạt 8 hướng: kéo núm, gửi phím hướng tương ứng (giữ khi còn kéo).
 class _Joystick extends StatefulWidget {
   final KeyTarget target;
-  const _Joystick(this.target);
+  final VoidCallback beforeInput;
+  const _Joystick(this.target, {required this.beforeInput});
   @override
   State<_Joystick> createState() => _JoystickState();
 }
@@ -231,7 +254,11 @@ class _JoystickState extends State<_Joystick> {
       next = sectors[idx].toSet();
     }
     for (final k in held.difference(next)) { widget.target.key(k, 'up'); }
-    for (final k in next.difference(held)) { widget.target.key(k, 'down'); }
+    final pressed = next.difference(held);
+    if (pressed.isNotEmpty) widget.beforeInput();
+    for (final k in pressed) {
+      widget.target.key(k, 'down');
+    }
     held = next;
     setState(() => knob = d);
   }

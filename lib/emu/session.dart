@@ -20,7 +20,8 @@ import 'store.dart';
 /// Phím ảo gửi vào game local (nối với Canvas MIDP ở giai đoạn sau).
 class EmuKeys implements KeyTarget {
   final void Function(String key, String phase)? onKey;
-  EmuKeys([this.onKey]);
+  final void Function(String text)? onText;
+  EmuKeys([this.onKey, this.onText]);
   @override
   bool key(String key, String phase) {
     onKey?.call(key, phase);
@@ -28,7 +29,12 @@ class EmuKeys implements KeyTarget {
   }
 
   @override
-  bool sendInputNow(Map<String, dynamic> payload) => true;
+  bool sendInputNow(Map<String, dynamic> payload) {
+    final text = payload['text'];
+    if (payload['type'] != 'text' || text is! String || onText == null) return false;
+    onText!(text);
+    return true;
+  }
 }
 
 /// Một giả lập đang chạy: VM + MIDP + khung hình. Giữ trong [EmuRuntime] nên vẫn chạy khi thoát màn hình game ("chạy ẩn").
@@ -37,6 +43,8 @@ class EmuSession extends ChangeNotifier {
   Vm? vm;
   Midp? midp;
   Timer? _timer, _rmsT;
+  static final Map<String, Future<void>> _rmsLoads = {};
+  static final Map<String, Future<void>> _shotWrites = {};
   VoidCallback? _closeNet;
   String status = 'Xin chờ';
   bool error = false, ready = false, foreground = true, _busy = false;
@@ -44,7 +52,6 @@ class EmuSession extends ChangeNotifier {
   final ValueNotifier<ui.Image?> frame = ValueNotifier(null);
   int _viewers = 0;
   bool _stopped = false, _pendingFrame = false, _pendingPip = false;
-  Uint8List? _pixelBuffer;
   bool get _showLocal => !_stopped && _viewers > 0 && BgKeep.active;
   bool get _showPip => !_stopped && Pip.wants(inst.id);
 
@@ -57,7 +64,6 @@ class EmuSession extends ChangeNotifier {
     scheduleMicrotask(() {
       if (!_stopped && _viewers == 0) {
         _replaceFrame(null);
-        if (!_busy) _pixelBuffer = null;
       }
     });
   }
@@ -69,7 +75,7 @@ class EmuSession extends ChangeNotifier {
     old?.dispose();
   }
   bool get stopped => _stopped;
-  late final EmuKeys keys = EmuKeys((k, ph) => midp?.key(k, ph));
+  late final EmuKeys keys = EmuKeys((k, ph) => midp?.key(k, ph), typeChar);
   EmuSession(this.inst);
 
   void _set(String s, {bool err = false}) {
@@ -108,6 +114,8 @@ class EmuSession extends ChangeNotifier {
 
   Future<void> start() async {
     try {
+      await EmuRuntime._clears[inst.id];
+      if (_stopped) return;
       _set('Đang chuẩn bị game…');
       final jars = await EmuStore.listJars();
       if (_stopped) return;
@@ -142,8 +150,20 @@ class EmuSession extends ChangeNotifier {
       m.onFrame = _publish;
       m.hasFrameConsumer = () => _showLocal || _showPip;
       await _rmsWrites[_rmsKey];
-      final rms = await RmsMigration.load(await _rmsFile());
-      if (!_stopped) m.rmsImport(rms);
+      if (_stopped) return;
+      final previousLoad = _rmsLoads[inst.id] ?? Future<void>.value();
+      final loading = previousLoad.then((_) async {
+        if (_stopped) return;
+        final rms = await RmsMigration.load(await _rmsFile());
+        if (!_stopped) m.rmsImport(rms);
+      });
+      final drained = loading.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      _rmsLoads[inst.id] = drained;
+      try {
+        await loading;
+      } finally {
+        if (identical(_rmsLoads[inst.id], drained)) _rmsLoads.remove(inst.id);
+      }
       if (_stopped) {
         m.destroy();
         v.stop();
@@ -197,21 +217,17 @@ class EmuSession extends ChangeNotifier {
     }
     if (!pipOnly) _pendingFrame = false;
     final w = m.width, h = m.height, px = m.screen.px;
-    // Bộ đệm riêng cho decode; không ghi lại trong lúc decode đang chạy.
-    final out = _pixelBuffer ??= Uint8List(w * h * 4);
-    // Màn MIDP luôn đục (nền trắng, các phép vẽ giữ alpha 255).
-    // ARGB 32-bit trên iOS little-endian có sẵn thứ tự byte BGRA.
-    out.setRange(0, out.length, px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes));
-    if (pip) unawaited(Pip.send(inst.id, Uint8List.fromList(out), w, h, bgra: true));
+    // Flutter snapshots these BGRA bytes into its immutable buffer.
+    final bytes = px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes);
+    if (pip) unawaited(Pip.send(inst.id, Uint8List.fromList(bytes), w, h, bgra: true));
     if (!local) return;
     _busy = true;
-    ui.decodeImageFromPixels(out, w, h, ui.PixelFormat.bgra8888, (img) {
+    ui.decodeImageFromPixels(bytes, w, h, ui.PixelFormat.bgra8888, (img) {
       _busy = false;
       if (_showLocal) {
         _replaceFrame(img);
       } else {
         img.dispose();
-        _pixelBuffer = null;
       }
     });
   }
@@ -234,7 +250,6 @@ class EmuSession extends ChangeNotifier {
   void suspendView() {
     if (_stopped) return;
     _replaceFrame(null);
-    if (!_busy && !_showPip) _pixelBuffer = null;
   }
 
   void pointer(String phase, int x, int y) {
@@ -250,7 +265,16 @@ class EmuSession extends ChangeNotifier {
     if (img == null) return;
     try {
       final bd = await img.toByteData(format: ui.ImageByteFormat.png);
-      if (bd != null) { await (await EmuStore.shot(inst.id)).writeAsBytes(bd.buffer.asUint8List()); EmuRuntime.changed.value++; }
+      if (bd == null || _stopped || EmuRuntime._clears.containsKey(inst.id)) return;
+      final id = inst.id;
+      final previous = _shotWrites[id];
+      final write = (previous ?? Future<void>.value()).then((_) async {
+        await (await EmuStore.shot(id)).writeAsBytes(bd.buffer.asUint8List());
+      }).catchError((Object e) => _log('Ảnh chụp: $e'));
+      _shotWrites[id] = write;
+      await write;
+      if (identical(_shotWrites[id], write)) _shotWrites.remove(id);
+      EmuRuntime.changed.value++;
     } catch (_) {
     } finally {
       img.dispose();
@@ -275,7 +299,6 @@ class EmuSession extends ChangeNotifier {
     ready = false;
     _pendingFrame = false;
     _pendingPip = false;
-    _pixelBuffer = null;
     _replaceFrame(null);
     status = message;
     error = err;
@@ -291,6 +314,22 @@ class EmuSession extends ChangeNotifier {
 class EmuRuntime {
   static final Map<String, EmuSession> sessions = {};
   static final ValueNotifier<int> changed = ValueNotifier(0);
+  static final Map<String, Future<void>> _clears = {};
+
+  static Future<void> clearData(LocalInstance inst) => _clears.putIfAbsent(inst.id, () {
+    return Future<void>.microtask(() async {
+      close(inst.id);
+      try {
+        await EmuSession._rmsLoads[inst.id];
+        await EmuSession._rmsWrites['${inst.id}/${inst.jarId}'];
+        await EmuSession._shotWrites[inst.id];
+        await EmuStore.clearJarData(inst);
+      } finally {
+        _clears.remove(inst.id);
+        changed.value++;
+      }
+    });
+  });
 
   static EmuSession open(LocalInstance inst) {
     var s = sessions[inst.id];

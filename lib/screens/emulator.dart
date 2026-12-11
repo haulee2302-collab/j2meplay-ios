@@ -137,6 +137,8 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
             entry('open', 'Mở giả lập', JpIcons.play),
             entry('config', 'Cấu hình (kích thước, JAR…)', JpIcons.tune),
             entry('proxy', inst.proxy != null ? 'Proxy (${inst.proxy!.label})' : 'Proxy', JpIcons.globe),
+            if (inst.jarId.isNotEmpty)
+              entry('clear-data', 'Xóa dữ liệu game', JpIcons.trash, danger: true),
             entry('delete', 'Xóa giả lập', JpIcons.trash, danger: true),
           ]),
           actions: [TextButton(onPressed: () => Navigator.pop(c), child: Text('Đóng', style: TextStyle(color: Jp.muted)))],
@@ -156,6 +158,17 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
         if (r == null || !mounted) return;
         _persist(list.map((e) => e.id == inst.id ? e.copy(proxy: r.proxy, clearProxy: r.proxy == null) : e).toList());
         _notice((r.proxy == null ? 'Đã xóa proxy của ${inst.name}' : 'Đã lưu proxy ${r.proxy!.label}') + (EmuRuntime.sessions.containsKey(inst.id) ? ' · áp dụng khi chạy lại game' : ''));
+        break;
+      case 'clear-data':
+        final ok = await confirmLocalGameDataClear(context, inst);
+        if (!ok || !mounted) return;
+        LocalFloats.close(inst.id);
+        try {
+          await EmuRuntime.clearData(inst);
+          if (mounted) _notice('Đã xóa dữ liệu game của ${inst.name}');
+        } catch (_) {
+          if (mounted) _notice('Không xóa được dữ liệu game');
+        }
         break;
       case 'delete':
         final ok = await confirmDialog(context, 'Xóa giả lập?', 'Xóa "${inst.name}" cùng dữ liệu lưu game trên máy. Không thể hoàn tác.', ok: 'Xóa', danger: true);

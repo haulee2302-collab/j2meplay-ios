@@ -12,6 +12,14 @@ class RmsMigration {
     await tmp.rename(file.path);
   }
 
+  static Future<void> clear(File jsonFile) async {
+    for (final file in [jsonFile, File('${jsonFile.path}.tmp')]) {
+      if (await file.exists()) await file.delete();
+    }
+    final legacy = Directory('${jsonFile.parent.path}/rms');
+    if (await legacy.exists()) await legacy.delete(recursive: true);
+  }
+
   static Future<Map<String, dynamic>> load(File jsonFile) async {
     final directory = Directory('${jsonFile.parent.path}/rms');
     final files = <File>[];

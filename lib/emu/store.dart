@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'jar_metadata.dart';
 import 'proxy.dart';
+import 'rms_migration.dart';
 export 'proxy.dart';
 
 
@@ -83,6 +84,18 @@ class EmuStore {
   static Future<void> deleteInstance(String id) async {
     final d = Directory('${(await root()).path}/inst/$id');
     if (d.existsSync()) d.deleteSync(recursive: true);
+  }
+
+  /// Xóa dữ liệu lưu của JAR trên một giả lập, gồm cả nguồn RMS đời cũ.
+  static Future<void> clearJarData(LocalInstance inst) async {
+    final safeId = RegExp(r'^[a-zA-Z0-9_-]+$');
+    if (!safeId.hasMatch(inst.id) || !safeId.hasMatch(inst.jarId)) {
+      throw ArgumentError('Mã giả lập hoặc JAR không hợp lệ');
+    }
+    final d = Directory('${(await root()).path}/inst/${inst.id}');
+    await RmsMigration.clear(File('${d.path}/rms_${inst.jarId}.json'));
+    final preview = File('${d.path}/jp_shot.png');
+    if (await preview.exists()) await preview.delete();
   }
 
   // ---- kho JAR thiết bị ----

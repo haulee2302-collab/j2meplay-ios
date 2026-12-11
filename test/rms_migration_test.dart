@@ -66,4 +66,24 @@ void main() {
     expect(await RmsMigration.load(File('${second.path}/rms_game.json')), {});
     expect(await binary.exists(), isTrue);
   });
+
+  test('clear removes both RMS formats and preserves other JAR data', () async {
+    final root = await Directory.systemTemp.createTemp('dart-rms-clear');
+    addTearDown(() => root.delete(recursive: true));
+    final file = File('${root.path}/rms_game.json');
+    await file.writeAsString('{}');
+    await File('${file.path}.tmp').writeAsString('{}');
+    final other = await File('${root.path}/rms_other.json').writeAsString('{}');
+    final legacy = await Directory('${root.path}/rms').create();
+    await File('${legacy.path}/0041.rms').writeAsBytes(snapshot());
+
+    await RmsMigration.clear(file);
+    await RmsMigration.clear(file);
+
+    expect(await RmsMigration.load(file), isEmpty);
+    expect(await file.exists(), isFalse);
+    expect(await File('${file.path}.tmp').exists(), isFalse);
+    expect(await legacy.exists(), isFalse);
+    expect(await other.exists(), isTrue);
+  });
 }

@@ -6,11 +6,17 @@ import '../icons.dart';
 import '../screens/floating.dart';
 import '../screens/game.dart';
 import '../theme.dart';
+import '../widgets.dart';
 import 'frame_view.dart';
 import 'kbd.dart';
 import 'pip.dart';
 import 'session.dart';
 import 'store.dart';
+
+Future<bool> confirmLocalGameDataClear(BuildContext context, LocalInstance inst) =>
+    confirmDialog(context, 'Xóa dữ liệu game?',
+      'Xóa dữ liệu lưu của "${inst.jarName}" trên giả lập "${inst.name}", gồm tài khoản, mật khẩu và cài đặt game đã lưu trên máy. Thao tác này không thể hoàn tác.',
+      ok: 'Xóa dữ liệu', danger: true);
 
 /// Màn chơi giả lập local: header (thoát · tên game · trạng thái), màn hình game, thanh chức năng và bàn phím ảo.
 class LocalGameScreen extends StatefulWidget {
@@ -26,6 +32,45 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
   late LocalInstance _inst;
   bool showPad = true, menu = false;
   final GlobalKey<HiddenKeyboardState> _kb = GlobalKey();
+  final GlobalKey<MidpScreenViewState> _midpScreen = GlobalKey();
+  bool _clearingData = false;
+  final Set<String> _editingKeys = {};
+
+  late final EmuKeys _keypad = EmuKeys((key, phase) {
+    final field = _midpScreen.currentState;
+    final digit = key.length == 1 && '0123456789'.contains(key);
+    if (phase == 'up' && _editingKeys.remove(key)) return;
+    if (phase != 'up' && (digit || key == 'BACKSPACE') &&
+        (field?.editFromKeypad(digit ? key : null) ?? false)) {
+      if (phase == 'down') _editingKeys.add(key);
+      return;
+    }
+    s.keys.key(key, phase);
+  }, (text) {
+    if (!(_midpScreen.currentState?.editFromKeypad(text) ?? false)) s.typeChar(text);
+  });
+
+  Future<void> _clearData() async {
+    if (_clearingData) return;
+    _clearingData = true;
+    try {
+      final ok = await confirmLocalGameDataClear(context, _inst);
+      if (!ok || !mounted) return;
+      LocalFloats.close(_inst.id);
+      await EmuRuntime.clearData(_inst);
+      if (!mounted) return;
+      _rebind(_inst);
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Đã xóa dữ liệu và mở lại game')));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Không xóa được dữ liệu game')),
+        );
+      }
+    } finally {
+      _clearingData = false;
+    }
+  }
 
   Future<void> _config() async {
     final f = widget.onConfig;
@@ -195,7 +240,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                                 onPointerCancel: (e) => touch('up', e.localPosition),
                                 child: RawImage(image: s.frame.value, fit: BoxFit.fill, filterQuality: Jp.fq),
                               ),
-                            if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: s.midp!)),
+                            if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(key: _midpScreen, midp: s.midp!)),
                             if ((s.frame.value == null && s.midp?.form == null) || s.error)
                               Container(
                                 color: Jp.surface,
@@ -223,6 +268,8 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
                       _toolItem('Khởi động lại', JpIcons.restart2, _restart),
                       _toolItem('Cấu hình', JpIcons.tune, _config),
+                      if (inst.jarId.isNotEmpty)
+                        _toolItem('Xóa dữ liệu game', JpIcons.trash, _clearData, danger: true),
                       _toolItem('Tắt giả lập', JpIcons.power, () { EmuRuntime.close(inst.id); LocalFloats.close(inst.id); Navigator.pop(context); }, danger: true),
                     ]),
                   ),
@@ -256,7 +303,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
         ),
         if (showPad) ...[
           Divider(height: 1, color: _line),
-          Container(color: _panel, child: Keypad(s.keys)),
+          Container(color: _panel, child: Keypad(_keypad)),
         ],
         HiddenKeyboard(key: _kb, onChar: s.typeChar, onKey: (k) => s.keys.key(k, 'press')),
         Container(color: _panel, height: MediaQuery.of(context).padding.bottom),

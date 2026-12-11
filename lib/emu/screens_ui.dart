@@ -10,15 +10,53 @@ class MidpScreenView extends StatefulWidget {
   final Midp midp;
   const MidpScreenView({super.key, required this.midp});
   @override
-  State<MidpScreenView> createState() => _MidpScreenViewState();
+  State<MidpScreenView> createState() => MidpScreenViewState();
 }
 
-class _MidpScreenViewState extends State<MidpScreenView> {
+class MidpScreenViewState extends State<MidpScreenView> {
   Midp get m => widget.midp;
   JObject get o => m.form!;
   String str(dynamic x) => x == null ? '' : ((x as JObject).native as String? ?? '');
-  String? _key;
-  final Map<Object, TextEditingController> _ctl = {};
+  JObject? _renderedForm;
+  final Map<JObject, TextEditingController> _ctl = {};
+  final Map<JObject, FocusNode> _focus = {};
+
+  bool editFromKeypad(String? text) {
+    final form = m.form;
+    if (form == null) return false;
+    JObject? field = form.cls.name.endsWith('/TextBox') ? form : null;
+    for (final entry in identical(form, _renderedForm) ? _focus.entries : const <MapEntry<JObject, FocusNode>>[]) {
+      if (entry.value.hasFocus) {
+        field = entry.key;
+        break;
+      }
+    }
+    if (field == null) return false;
+    final constraints = (field.f['\$cons'] ?? 0) as int;
+    if ((constraints & 0x20000) != 0) return true;
+    final controller = _c(field);
+    final old = controller.value;
+    final selection = old.selection;
+    var start = selection.isValid ? selection.start : old.text.length;
+    final end = selection.isValid ? selection.end : old.text.length;
+    if (text == null && start == end && start > 0) {
+      start -= old.text.substring(0, start).characters.last.length;
+    }
+    var value = TextEditingValue(
+      text: old.text.replaceRange(start, end, text ?? ''),
+      selection: TextSelection.collapsed(offset: start + (text?.length ?? 0)),
+    );
+    if ((constraints & 0xffff) == 2) {
+      value = FilteringTextInputFormatter.allow(RegExp(r'[0-9-]')).formatEditUpdate(old, value);
+    }
+    final max = (field.f['\$max'] ?? 0) as int;
+    if (max > 0) {
+      value = LengthLimitingTextInputFormatter(max).formatEditUpdate(old, value);
+    }
+    controller.value = value;
+    field.f['\$text'] = m.vm.str(value.text);
+    return true;
+  }
 
   TextEditingController _c(JObject owner) => _ctl.putIfAbsent(owner, () => TextEditingController(text: str(owner.f['\$text'])));
 
@@ -26,11 +64,14 @@ class _MidpScreenViewState extends State<MidpScreenView> {
     final cons = (owner.f['\$cons'] ?? 0) as int;
     final max = (owner.f['\$max'] ?? 0) as int;
     final kind = cons & 0xFFFF;
+    final password = (cons & 0x10000) != 0;
     return TextField(
       controller: _c(owner),
+      focusNode: _focus.putIfAbsent(owner, FocusNode.new),
+      readOnly: (cons & 0x20000) != 0,
       maxLength: max > 0 ? max : null,
-      maxLines: lines,
-      obscureText: (cons & 0x10000) != 0,
+      maxLines: password ? 1 : lines,
+      obscureText: password,
       keyboardType: kind == 2 || kind == 3 ? TextInputType.number : (kind == 1 ? TextInputType.emailAddress : (kind == 4 ? TextInputType.url : TextInputType.text)),
       inputFormatters: kind == 2 ? [FilteringTextInputFormatter.allow(RegExp(r'[0-9\-]'))] : null,
       decoration: InputDecoration(isDense: true, border: const OutlineInputBorder(), counterText: ''),
@@ -143,14 +184,17 @@ class _MidpScreenViewState extends State<MidpScreenView> {
   @override
   Widget build(BuildContext context) {
     if (m.form == null) return const SizedBox.shrink();
-    final k = '${identityHashCode(o)}';
-    if (_key != k) {
-      _key = k;
+    if (!identical(_renderedForm, o)) {
+      _renderedForm = o;
       _menuList = null;
       for (final c in _ctl.values) {
         c.dispose();
       }
       _ctl.clear();
+      for (final node in _focus.values) {
+        node.dispose();
+      }
+      _focus.clear();
     }
     final cmds = [for (final c in ((o.f['\$cmds'] as List?) ?? const [])) c as JObject];
     cmds.sort((a, b) => ((a.f['\$p'] ?? 0) as int).compareTo((b.f['\$p'] ?? 0) as int));
@@ -205,6 +249,9 @@ class _MidpScreenViewState extends State<MidpScreenView> {
   void dispose() {
     for (final c in _ctl.values) {
       c.dispose();
+    }
+    for (final node in _focus.values) {
+      node.dispose();
     }
     super.dispose();
   }
