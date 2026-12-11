@@ -37,6 +37,36 @@ String _numStr(double d) {
   return s;
 }
 
+class _Locale {
+  final String language, country, variant;
+
+  _Locale(String language, [String country = '', this.variant = ''])
+      : language = language.toLowerCase(),
+        country = country.toUpperCase();
+
+  bool get _turkic => language == 'tr' || language == 'az';
+
+  String lower(String input) => (_turkic
+      ? input.replaceAll('I\u0307', 'i').replaceAll('I', 'ı').replaceAll('İ', 'i')
+      : input.replaceAll('İ', 'i\u0307')).toLowerCase();
+
+  String upper(String input) => (_turkic
+      ? input.replaceAll('i', 'İ').replaceAll('ı', 'I')
+      : input).toUpperCase();
+
+  String get tag => [language.isEmpty ? 'und' : language,
+    if (country.isNotEmpty) country,
+    if (variant.isNotEmpty) variant.replaceAll('_', '-'),
+  ].join('-');
+
+  @override
+  String toString() {
+    if (language.isEmpty && country.isEmpty) return '';
+    return [language, if (country.isNotEmpty || variant.isNotEmpty) country,
+      if (variant.isNotEmpty) variant].join('_');
+  }
+}
+
 /// Cài đặt các lớp thư viện Java cơ bản (java.lang, java.util) viết bằng Dart.
 void installCore(Vm vm) {
   const obj = 'java/lang/Object';
@@ -115,6 +145,54 @@ void installCore(Vm vm) {
     if (o == null) throw vm.ex('java/lang/NullPointerException');
     return (o as JObject).native as String;
   }
+
+  const locale = 'java/util/Locale';
+  const localeType = 'Ljava/util/Locale;';
+  vm.defClass(locale, obj);
+  final localeClass = vm.loadClass(locale);
+  JObject boxLocale(String language, [String country = '']) =>
+      vm.box(locale, _Locale(language, country));
+  const locales = {
+    'ROOT': ['', ''], 'ENGLISH': ['en', ''], 'US': ['en', 'US'],
+    'UK': ['en', 'GB'], 'CANADA': ['en', 'CA'], 'CANADA_FRENCH': ['fr', 'CA'],
+    'FRENCH': ['fr', ''], 'FRANCE': ['fr', 'FR'],
+    'GERMAN': ['de', ''], 'GERMANY': ['de', 'DE'],
+    'ITALIAN': ['it', ''], 'ITALY': ['it', 'IT'],
+    'JAPANESE': ['ja', ''], 'JAPAN': ['ja', 'JP'],
+    'KOREAN': ['ko', ''], 'KOREA': ['ko', 'KR'],
+    'CHINESE': ['zh', ''], 'SIMPLIFIED_CHINESE': ['zh', 'CN'],
+    'TRADITIONAL_CHINESE': ['zh', 'TW'],
+  };
+  for (final entry in locales.entries) {
+    localeClass.statics[entry.key] = boxLocale(entry.value[0], entry.value[1]);
+  }
+  localeClass.statics['CHINA'] = localeClass.statics['PRC'] = localeClass.statics['SIMPLIFIED_CHINESE'];
+  localeClass.statics['TAIWAN'] = localeClass.statics['TRADITIONAL_CHINESE'];
+  _Locale localeValue(dynamic o) {
+    if (o == null) throw vm.ex('java/lang/NullPointerException');
+    return (o as JObject).native as _Locale;
+  }
+
+  var defaultLocale = localeClass.statics['US'];
+  vm.reg(locale, 'getDefault', '()$localeType', (v, t, a) => defaultLocale, isStatic: true);
+  vm.reg(locale, 'setDefault', '($localeType)V', (v, t, a) {
+    localeValue(a[0]);
+    defaultLocale = a[0];
+    return null;
+  }, isStatic: true);
+  for (var count = 1; count <= 3; count++) {
+    final args = List.filled(count, 'Ljava/lang/String;').join();
+    vm.reg(locale, '<init>', '($args)V', (v, t, a) {
+      (a[0] as JObject).native = _Locale(ss(a[1]),
+          count >= 2 ? ss(a[2]) : '', count == 3 ? ss(a[3]) : '');
+      return null;
+    });
+  }
+  vm.reg(locale, 'getLanguage', '()Ljava/lang/String;', (v, t, a) => s(localeValue(a[0]).language));
+  vm.reg(locale, 'getCountry', '()Ljava/lang/String;', (v, t, a) => s(localeValue(a[0]).country));
+  vm.reg(locale, 'getVariant', '()Ljava/lang/String;', (v, t, a) => s(localeValue(a[0]).variant));
+  vm.reg(locale, 'toLanguageTag', '()Ljava/lang/String;', (v, t, a) => s(localeValue(a[0]).tag));
+  vm.reg(locale, 'toString', '()Ljava/lang/String;', (v, t, a) => s(localeValue(a[0]).toString()));
 
   // ---------- Object / Class ----------
   vm.reg(obj, '<init>', '()V', (v, t, a) => null);
@@ -246,8 +324,12 @@ void installCore(Vm vm) {
   vm.reg(S, 'toCharArray', '()[C', (v, t, a) => JArray('[C', ss(a[0]).codeUnits.toList()));
   vm.reg(S, 'getBytes', '()[B', (v, t, a) => JArray('[B', utf8.encode(ss(a[0])).map((e) => e.toSigned(8)).toList()));
   vm.reg(S, 'trim', '()Ljava/lang/String;', (v, t, a) => s(ss(a[0]).trim()));
-  vm.reg(S, 'toUpperCase', '()Ljava/lang/String;', (v, t, a) => s(ss(a[0]).toUpperCase()));
-  vm.reg(S, 'toLowerCase', '()Ljava/lang/String;', (v, t, a) => s(ss(a[0]).toLowerCase()));
+  vm.reg(S, 'toUpperCase', '()Ljava/lang/String;', (v, t, a) => s(localeValue(defaultLocale).upper(ss(a[0]))));
+  vm.reg(S, 'toLowerCase', '()Ljava/lang/String;', (v, t, a) => s(localeValue(defaultLocale).lower(ss(a[0]))));
+  vm.reg(S, 'toUpperCase', '($localeType)Ljava/lang/String;',
+      (v, t, a) => s(localeValue(a[1]).upper(ss(a[0]))));
+  vm.reg(S, 'toLowerCase', '($localeType)Ljava/lang/String;',
+      (v, t, a) => s(localeValue(a[1]).lower(ss(a[0]))));
   vm.reg(S, 'startsWith', '(Ljava/lang/String;)Z', (v, t, a) => ss(a[0]).startsWith(ss(a[1])) ? 1 : 0);
   vm.reg(S, 'startsWith', '(Ljava/lang/String;I)Z', (v, t, a) => ss(a[0]).startsWith(ss(a[1]), i(a, 2)) ? 1 : 0);
   vm.reg(S, 'endsWith', '(Ljava/lang/String;)Z', (v, t, a) => ss(a[0]).endsWith(ss(a[1])) ? 1 : 0);

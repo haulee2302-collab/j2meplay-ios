@@ -56,9 +56,7 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
     case "supported":
       result(AVPictureInPictureController.isPictureInPictureSupported())
     case "setup":
-      let args = call.arguments as? [String: Any]
-      let auto = (args?["auto"] as? Bool) ?? true
-      DispatchQueue.main.async { result(p.setup(auto: auto)) }
+      DispatchQueue.main.async { result(p.setup()) }
     case "frame":
       guard let args = call.arguments as? [String: Any],
             let data = args["data"] as? FlutterStandardTypedData,
@@ -150,12 +148,9 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
     return nil
   }
 
-  func setup(auto: Bool) -> Bool {
+  func setup() -> Bool {
     guard AVPictureInPictureController.isPictureInPictureSupported() else { return false }
-    if pip != nil {
-      if #available(iOS 14.2, *) { pip?.canStartPictureInPictureAutomaticallyFromInline = auto }
-      return true
-    }
+    if pip != nil { return true }
     do {
       try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
       try AVAudioSession.sharedInstance().setActive(true)
@@ -174,7 +169,7 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
     let c = AVPictureInPictureController(contentSource: source)
     c.delegate = self
     c.requiresLinearPlayback = true
-    if #available(iOS 14.2, *) { c.canStartPictureInPictureAutomaticallyFromInline = auto }
+    c.canStartPictureInPictureAutomaticallyFromInline = false
     pip = c
     return true
   }

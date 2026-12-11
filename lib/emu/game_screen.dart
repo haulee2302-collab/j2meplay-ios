@@ -82,9 +82,6 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
     super.initState();
     _inst = widget.inst;
     s = EmuRuntime.open(_inst);
-    Pip.focus(_inst.id).then((_) {
-      if (mounted) s.resume();
-    });
     s.addListener(_t);
     SharedPrefsLite.load().then((v) { if (mounted) setState(() => showPad = v); });
   }
@@ -96,7 +93,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
   Future<void> _openPip() async {
     if (_openingPip || !s.ready) return;
     setState(() { menu = false; _openingPip = true; });
-    final started = await Pip.open(_inst.id, s.primePip, auto: Pip.enabled);
+    final started = await Pip.open(_inst.id, s.primePip);
     if (!mounted) return;
     setState(() => _openingPip = false);
     if (!started) {

@@ -87,14 +87,14 @@ public class T {
         String[][] sm = new String[2][2]; sm[1][1] = "z"; p("sm", sm[1][1] + sm[0][0]);
         } catch (Throwable e) { p("SECTION 4 threw " + e); }
         try {
-        String s = "Xin chÃƒÂ o ViÃ¡Â»â€¡t Nam";
-        p("len", s.length()); p("charAt", s.charAt(5)); p("idx", s.indexOf("ViÃ¡Â»â€¡t")); p("sub", s.substring(4, 8)); p("up", s.toUpperCase());
+        String s = "Xin chÃƒÆ’Ã‚Â o ViÃƒÂ¡Ã‚Â»Ã¢â‚¬Â¡t Nam";
+        p("len", s.length()); p("charAt", s.charAt(5)); p("idx", s.indexOf("ViÃƒÂ¡Ã‚Â»Ã¢â‚¬Â¡t")); p("sub", s.substring(4, 8)); p("up", s.toUpperCase());
         p("tca", new String(s.toCharArray(), 0, 3)); p("eq", "ab".equals("a" + "b") ? "y" : "n"); p("cmp", "apple".compareTo("banana"));
         p("hash", "hello".hashCode()); p("val", String.valueOf(3.5)); p("trim", "  q ".trim() + "|");
         StringBuffer sb = new StringBuffer(); sb.append(1).append('c').append(2L).append("s").append(true).append(1.5).append(new char[] { 'a', 'b' }); p("sb", sb.toString());
         sb.insert(0, "[").reverse(); sb.setLength(5); sb.deleteCharAt(0); p("sb2", sb.toString());
         StringBuilder sbb = new StringBuilder("abc"); sbb.append(sbb.length()).append((Object) "o").append((String) null); p("sbb", sbb.toString());
-        p("enc", new String("ViÃ¡Â»â€¡t".getBytes("UTF-8"), "UTF-8")); p("bytes", "ViÃ¡Â»â€¡t".getBytes("UTF-8").length);
+        p("enc", new String("ViÃƒÂ¡Ã‚Â»Ã¢â‚¬Â¡t".getBytes("UTF-8"), "UTF-8")); p("bytes", "ViÃƒÂ¡Ã‚Â»Ã¢â‚¬Â¡t".getBytes("UTF-8").length);
         p("dec", dec("abc", 7)); p("dec0", dec("abc", 0));
         char ch = 'a'; ch += 2; ch++; p("ch", ch); p("chn", Character.isDigit('5') ? 1 : 0); p("cup", Character.toUpperCase('q'));
         p("itos", Integer.toString(-255, 16)); p("parse", Integer.parseInt("-123") + Integer.parseInt("77")); p("ltos", Long.toString(1L << 50));
@@ -153,6 +153,13 @@ public class T {
         p("tableKeys", keys.size() + ":" + keyIterator.next());
         keyIterator.remove();
         p("tableEmpty", table.isEmpty() ? 1 : 0);
+        java.util.Locale turkish = new java.util.Locale("TR", "tr");
+        p("localeRoot", "I".toLowerCase(java.util.Locale.ROOT));
+        p("localeUpper", "i".toUpperCase(turkish));
+        p("localeInfo", turkish.getLanguage() + ":" + turkish.getCountry() + ":" + turkish.toLanguageTag());
+        java.util.Locale.setDefault(java.util.Locale.US);
+        p("localeDefault", java.util.Locale.getDefault().toString());
+        try { "I".toLowerCase(null); } catch (NullPointerException e) { p("localeNull", "caught"); }
         } catch (Throwable e) { p("SECTION 10 threw " + e); }
     }
 }

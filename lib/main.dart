@@ -12,7 +12,7 @@ Future<void> main() async {
   await Api.instance.load();
   await Jp.load();
   BgKeep.init();
-  Pip.load();
+  Pip.init();
   runApp(const J2mePlayApp());
 }
 

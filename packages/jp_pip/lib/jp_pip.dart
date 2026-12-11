@@ -22,10 +22,9 @@ class JpPip {
     }
   }
 
-  /// [auto]: tự vào hình-trong-hình khi người dùng rời app.
-  static Future<bool> setup({bool auto = true}) async {
+  static Future<bool> setup() async {
     try {
-      return (await _ch.invokeMethod<bool>('setup', {'auto': auto})) ?? false;
+      return (await _ch.invokeMethod<bool>('setup')) ?? false;
     } catch (_) {
       return false;
     }
