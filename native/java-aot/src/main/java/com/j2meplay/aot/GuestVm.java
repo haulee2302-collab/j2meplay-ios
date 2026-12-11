@@ -67,6 +67,7 @@ public final class GuestVm implements Closeable {
     }
 
     boolean hasCurrentDisplay() { return current != null; }
+    String drainNetworkDiagnostics() { return network.drainDiagnostics(); }
 
     public byte[] render(boolean force) throws IOException {
         Object shown = current;

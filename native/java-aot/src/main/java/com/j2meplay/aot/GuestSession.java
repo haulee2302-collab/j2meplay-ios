@@ -45,6 +45,11 @@ final class GuestSession {
     }
     byte[] takeFrame() { return frame.getAndSet(null); }
 
+    String drainNetworkDiagnostics() {
+        GuestVm guest = vm;
+        return guest == null ? "" : guest.drainNetworkDiagnostics();
+    }
+
     String pollStatus(boolean render, boolean force) {
         String currentStatus = status();
         if ("starting".equals(currentStatus)) {

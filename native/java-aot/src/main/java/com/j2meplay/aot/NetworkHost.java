@@ -3,6 +3,7 @@ package com.j2meplay.aot;
 import java.io.*;
 import java.net.*;
 import java.util.*;
+import java.util.concurrent.ArrayBlockingQueue;
 
 /** MIDP generic connection framework. Connections belong to a single guest. */
 final class NetworkHost implements Closeable {
@@ -11,6 +12,13 @@ final class NetworkHost implements Closeable {
             "InputConnection", "OutputConnection", "StreamConnection", "ContentConnection",
             "SocketConnection", "HttpConnection", "HttpsConnection", "ConnectionNotFoundException"));
     private final Set<Closeable> connections = new HashSet<>();
+    private final ArrayBlockingQueue<String> diagnostics = new ArrayBlockingQueue<>(32);
+
+    String drainDiagnostics() {
+        StringBuilder result = new StringBuilder();
+        for (String event; (event = diagnostics.poll()) != null;) result.append('\n').append(event);
+        return result.toString();
+    }
     private boolean closed;
     private final ProxyRoute route;
     NetworkHost() { this(null); }
@@ -83,6 +91,7 @@ final class NetworkHost implements Closeable {
         try { uri = URI.create(address); } catch (IllegalArgumentException e) { throw new IOException("Invalid connection URL", e); }
         String scheme = uri.getScheme();
         if ("socket".equalsIgnoreCase(scheme)) {
+            diagnostics.offer("TCP connect started");
             if (uri.getHost() == null || uri.getPort() < 1 || uri.getPort() > 65535) throw new IOException("Invalid socket address");
             Socket socket = new Socket(Proxy.NO_PROXY);
             Link link = new Link(socket, null); link.targetHost = uri.getHost(); link.targetPort = uri.getPort();
@@ -91,11 +100,17 @@ final class NetworkHost implements Closeable {
                 if (route == null) socket.connect(new InetSocketAddress(uri.getHost(), uri.getPort()), 10000);
                 else route.tunnel(socket, uri.getHost(), uri.getPort(), 10000, 15000);
                 socket.setSoTimeout(15000);
+                diagnostics.offer("TCP connected");
                 return new CoreHost.Ref(P + "SocketConnection", link);
-            } catch (IOException | RuntimeException e) { release(link); throw e; }
+            } catch (IOException | RuntimeException e) {
+                diagnostics.offer("TCP failed: " + e.getClass().getSimpleName());
+                release(link);
+                throw e;
+            }
         }
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
             boolean plainHttp = "http".equalsIgnoreCase(scheme);
+            diagnostics.offer((plainHttp ? "HTTP" : "HTTPS") + (route == null ? " open direct" : " open via proxy"));
             HttpURLConnection http = plainHttp || route != null ? new ProxiedHttp(uri.toURL(), route)
                     : (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
             http.setConnectTimeout(10000); http.setReadTimeout(15000);
@@ -121,7 +136,17 @@ final class NetworkHost implements Closeable {
         Link link = (Link) CoreHost.value(receiver);
         switch (key) {
             case "close()V": release(link); return null;
-            case "openInputStream()Ljava/io/InputStream;": return new CoreHost.Ref("java/io/InputStream", link.input());
+            case "openInputStream()Ljava/io/InputStream;":
+                if (link.http == null) return new CoreHost.Ref("java/io/InputStream", link.input());
+                diagnostics.offer("HTTP body start");
+                try {
+                    InputStream stream = link.input();
+                    diagnostics.offer("HTTP body stream ready");
+                    return new CoreHost.Ref("java/io/InputStream", stream);
+                } catch (IOException | RuntimeException | LinkageError e) {
+                    diagnostics.offer("HTTP body failed: " + e.getClass().getSimpleName());
+                    throw e;
+                }
             case "openOutputStream()Ljava/io/OutputStream;": return new CoreHost.Ref("java/io/OutputStream", link.output());
             case "openDataInputStream()Ljava/io/DataInputStream;": return new CoreHost.Ref("java/io/DataInputStream", new DataInputStream(link.input()));
             case "openDataOutputStream()Ljava/io/DataOutputStream;": return new CoreHost.Ref("java/io/DataOutputStream", new DataOutputStream(link.output()));
@@ -129,7 +154,16 @@ final class NetworkHost implements Closeable {
         if (link.http != null) {
             HttpURLConnection h = link.http;
             switch (key) {
-                case "getResponseCode()I": return h.getResponseCode();
+                case "getResponseCode()I":
+                    diagnostics.offer("HTTP response start");
+                    try {
+                        int status = h.getResponseCode();
+                        diagnostics.offer("HTTP status " + status);
+                        return status;
+                    } catch (IOException | RuntimeException | LinkageError e) {
+                        diagnostics.offer("HTTP response failed: " + e.getClass().getSimpleName());
+                        throw e;
+                    }
                 case "getResponseMessage()Ljava/lang/String;": return h.getResponseMessage();
                 case "getHeaderField(Ljava/lang/String;)Ljava/lang/String;": return h.getHeaderField(CoreHost.string(a[0]));
                 case "getHeaderField(I)Ljava/lang/String;": return h.getHeaderField((Integer)a[0]);

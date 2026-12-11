@@ -40,7 +40,9 @@ public final class AotFacade extends NSObject implements AotApi {
     @Override public NSString pollSession(NSString id, boolean render, boolean force) {
         GuestSession session = sessions.get(id.toString());
         if (session == null) return new NSString("closed");
-        return new NSString(session.pollStatus(render, force));
+        String status = session.pollStatus(render, force);
+        String diagnostics = session.drainNetworkDiagnostics();
+        return new NSString(status.startsWith("error:") ? status : status + diagnostics);
     }
 
     @Override public NSData takeFrame(NSString id) {

@@ -158,6 +158,13 @@
         NSString *response = [_runtime pollSession:texture.session
                                             render:[args[@"render"] boolValue]
                                              force:[args[@"force"] boolValue]];
+        if (![response hasPrefix:@"error:"] && [response containsString:@"\n"]) {
+            NSArray<NSString *> *parts = [response componentsSeparatedByString:@"\n"];
+            response = parts.firstObject;
+            for (NSUInteger i = 1; i < parts.count; i++) {
+                os_log(OS_LOG_DEFAULT, "J2ME AOT network: %{public}@", parts[i]);
+            }
+        }
         if (!texture.lastFrame && response && ![response isEqualToString:texture.lastStartupState]) {
             texture.lastStartupState = response;
             if (![response hasPrefix:@"error:"]) os_log(OS_LOG_DEFAULT, "J2ME AOT startup: %{public}@", response);
