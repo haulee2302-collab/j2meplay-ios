@@ -7,7 +7,7 @@ import java.util.*;
 final class CoreHost {
     private static final Set<String> TYPES = new HashSet<>(Arrays.asList(
             "java/lang/Object", "java/lang/Class", "java/lang/ClassLoader", "java/lang/System",
-            "java/lang/String", "java/lang/StringBuilder", "java/lang/StringBuffer",
+            "java/lang/String", "java/lang/StringBuilder", "java/lang/StringBuffer", "java/lang/CharSequence",
             "java/lang/Math", "java/lang/Integer", "java/lang/Long", "java/lang/Boolean",
             "java/lang/Byte", "java/lang/Short", "java/lang/Character", "java/lang/Float",
             "java/lang/Double", "java/lang/Number", "java/lang/Throwable",
@@ -128,6 +128,7 @@ final class CoreHost {
     }
 
     static Object invoke(String owner, String key, Object receiver, Object[] a) throws IOException {
+        if (HostBridge.supports(owner, key)) return HostBridge.invoke(owner, key, receiver, a);
         Object v = value(receiver);
         if (owner.equals("java/lang/String")) return strings(key, receiver, a);
         if (owner.equals("java/lang/StringBuilder") || owner.equals("java/lang/StringBuffer"))

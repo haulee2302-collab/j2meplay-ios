@@ -101,18 +101,19 @@ class EmuSession extends ChangeNotifier {
     final local = _showLocal;
     final pip = _showPip && Pip.canSend;
     // Hidden sessions do not need repeated frame copies.
-    if (!local && !pip && !_force) {
+    if (!local && !pip) {
       final now = DateTime.now().millisecondsSinceEpoch;
       if (now - _lastHiddenPoll < 1000) return;
       _lastHiddenPoll = now;
     }
     _polling = true;
-    final force = _force;
-    _force = false;
+    final render = local || pip;
+    final force = render && _force;
+    if (render) _force = false;
     try {
       final state = await JpAot.channel.invokeMapMethod<String, dynamic>('poll', {
         'id': id,
-        'render': local || pip,
+        'render': render,
         'force': force,
         'pixels': pip,
       });

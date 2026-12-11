@@ -8,11 +8,39 @@ import javax.microedition.lcdui.Graphics;
 public final class AtomicProbe extends MIDlet {
     private static int counter = 40;
     private static int lifecycle;
+    private static Display probeDisplay;
+    private static int serialValue;
+    private static ProbeGameCanvas gameCanvas;
+    public static int serialProbe() {
+        serialValue = 1;
+        probeDisplay.callSerially(new Runnable() {
+            public void run() { serialValue = 42; }
+        });
+        return serialValue;
+    }
+    public static int serialValue() { return serialValue; }
+    public static void showGameCanvas() {
+        gameCanvas = new ProbeGameCanvas();
+        probeDisplay.setCurrent(gameCanvas);
+        gameCanvas.draw();
+    }
+    public static int gameKeys() { return gameCanvas.getKeyStates(); }
+    static final class ProbeGameCanvas extends javax.microedition.lcdui.game.GameCanvas {
+        ProbeGameCanvas() { super(true); }
+        void draw() {
+            Graphics g = getGraphics();
+            g.setColor(0x225588);
+            g.fillRect(0, 0, getWidth(), getHeight());
+            flushGraphics();
+        }
+        protected void keyPressed(int key) { throw new AssertionError("Suppressed game key"); }
+    }
     private static final Random random = new Random(123456789L);
 
     @Override protected void startApp() {
         if (getAppProperty("MIDlet-1") != null) lifecycle++;
-        Display.getDisplay(this).setCurrent(new ProbeCanvas());
+        probeDisplay = Display.getDisplay(this);
+        probeDisplay.setCurrent(new ProbeCanvas());
     }
     @Override protected void pauseApp() { lifecycle += 10; }
     @Override protected void destroyApp(boolean unconditional) {
@@ -31,6 +59,57 @@ public final class AtomicProbe extends MIDlet {
         in.close();
         try { loader.loadClass("missing.Class"); return -7; }
         catch (ClassNotFoundException expected) {}
+        return 42;
+    }
+
+    private static int initialized;
+    static class LazyClass { static { initialized++; } }
+    static class EagerClass { static { initialized += 10; } }
+
+    public static int classResolutionProbe() throws Exception {
+        ClassLoader loader = AtomicProbe.class.getClassLoader();
+        if (Class.forName("AtomicProbe$LazyClass", false, loader) != LazyClass.class || initialized != 0) return -1;
+        if (loader.loadClass("AtomicProbe$LazyClass") != LazyClass.class || initialized != 0) return -2;
+        if (Class.forName("[LAtomicProbe$LazyClass;", true, loader) != LazyClass[].class || initialized != 0) return -3;
+        if (Class.forName("AtomicProbe$LazyClass", true, loader) != LazyClass.class || initialized != 1) return -4;
+        if (Class.forName("AtomicProbe$LazyClass") != LazyClass.class || initialized != 1) return -5;
+        if (Class.forName("AtomicProbe$EagerClass") != EagerClass.class || initialized != 11) return -6;
+        if (Class.forName("java.util.Random", true, null) != Random.class) return -7;
+        if (Class.forName("[[I", false, null) != int[][].class) return -8;
+        if (Class.forName("[Ljava.lang.String;", true, null) != String[].class) return -9;
+        try { Class.forName("AtomicProbe", true, null); return -10; } catch (ClassNotFoundException expected) {}
+        try { Class.forName("java.io.File", false, loader); return -11; } catch (ClassNotFoundException expected) {}
+        try { Class.forName("[Lmissing.Class;", false, loader); return -12; } catch (ClassNotFoundException expected) {}
+        return 42;
+    }
+
+    public static int hostBridgeProbe() {
+        String text = "Java:42";
+        if (!text.contains("42") || !Character.isDigit('4') || Character.toUpperCase('a') != 'A') return -1;
+        String[] parts = text.split(":");
+        if (parts.length != 2 || !parts[1].equals("42")) return -2;
+        parts[0] = new String("J2ME");
+        if (!parts[0].equals("J2ME")) return -3;
+        CharSequence sequence = text;
+        if (sequence.charAt(0) != 'J' || sequence.length() != 7) return -4;
+        if (!text.replace("Java", "J2ME").equals("J2ME:42")) return -5;
+        return 42;
+    }
+
+    static class ObjectProbe {
+        public String toString() { return "guest text"; }
+        public int hashCode() { return 42; }
+        public boolean equals(Object other) { return other instanceof ObjectProbe; }
+    }
+
+    public static int objectDispatchProbe() {
+        Object a = new ObjectProbe();
+        Object b = new ObjectProbe();
+        if (!a.toString().equals("guest text") || !String.valueOf(a).equals("guest text")) return -1;
+        if (!new StringBuffer().append(a).toString().equals("guest text")) return -2;
+        if (a.hashCode() != 42 || !a.equals(b)) return -3;
+        Object text = new String("hello");
+        if (!text.toString().equals("hello") || !text.equals("hello")) return -4;
         return 42;
     }
 
@@ -101,7 +180,9 @@ public final class AtomicProbe extends MIDlet {
     public static int lifecycle() { return lifecycle; }
 
     static final class ProbeCanvas extends Canvas {
-        private int color = 0x123456;
+        private int color;
+        @Override protected void sizeChanged(int w, int h) { if (w == 240 && h == 320) color = 0x123400; }
+        @Override protected void showNotify() { color += 0x56; }
         @Override protected void paint(Graphics graphics) {
             graphics.setColor(color);
             graphics.fillRect(0, 0, getWidth(), getHeight());

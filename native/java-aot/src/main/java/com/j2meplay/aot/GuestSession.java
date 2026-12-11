@@ -12,7 +12,7 @@ final class GuestSession {
     private final AtomicReference<byte[]> frame = new AtomicReference<>();
     private volatile String status = "starting";
     private volatile boolean stopped;
-    private boolean rendering, forceNext;
+    private boolean rendering, forceNext, serialScheduled;
     private volatile GuestVm vm;
 
     GuestSession(File path, int width, int height) {
@@ -30,6 +30,7 @@ final class GuestSession {
                 });
         submit(() -> {
             vm = new GuestVm(path, width, height, dataDirectory, route);
+            vm.setSerialWakeup(this::scheduleSerialEvent);
             vm.startMidlet();
             updateStatus();
         });
@@ -58,6 +59,21 @@ final class GuestSession {
                 synchronized (GuestSession.this) { rendering = false; }
             }
         })) rendering = false;
+    }
+
+    private synchronized void scheduleSerialEvent() {
+        if (serialScheduled || stopped || vm == null || !vm.hasSerialEvents()) return;
+        serialScheduled = true;
+        if (!submit(() -> {
+            try {
+                byte[] pixels = vm.render(false);
+                if (pixels != null && !stopped) frame.set(pixels);
+                vm.runSerialEvent();
+            } finally {
+                synchronized (GuestSession.this) { serialScheduled = false; }
+            }
+            scheduleSerialEvent();
+        })) serialScheduled = false;
     }
 
     void key(int code, boolean down) {

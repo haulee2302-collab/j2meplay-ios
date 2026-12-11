@@ -201,6 +201,16 @@ final class MidpGraphics {
         }
     }
 
+    void copyRegion(MidpGraphics source, int x, int y, int w, int h) {
+        if (w <= 0 || h <= 0) return;
+        int x0 = Math.max(0, x), y0 = Math.max(0, y);
+        int x1 = (int)Math.min(Math.min(width, source.width), (long)x + w);
+        int y1 = (int)Math.min(Math.min(height, source.height), (long)y + h);
+        if (x1 <= x0 || y1 <= y0) return;
+        for (int row = y0; row < y1; row++)
+            System.arraycopy(source.pixels, row * source.width + x0, pixels, row * width + x0, x1 - x0);
+    }
+
     byte[] bgra() {
         byte[] bytes = new byte[pixels.length * 4];
         for (int i = 0, j = 0; i < pixels.length; i++) {

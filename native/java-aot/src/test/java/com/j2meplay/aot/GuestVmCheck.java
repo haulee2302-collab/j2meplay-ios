@@ -14,7 +14,7 @@ public final class GuestVmCheck {
             if (!Integer.valueOf(42).equals(result)) throw new AssertionError("Atomic result: " + result);
             Object other = second.invokeStatic(second.entryClass(), "run", "()I");
             if (!result.equals(other)) throw new AssertionError("Second session");
-            for (String method : new String[]{"loaderProbe", "streamProbe", "outputProbe"}) {
+            for (String method : new String[]{"loaderProbe", "streamProbe", "outputProbe", "classResolutionProbe", "hostBridgeProbe", "objectDispatchProbe"}) {
                 checkNumber(first, method, "()I", 42);
                 checkNumber(second, method, "()I", 42);
             }
@@ -51,6 +51,16 @@ public final class GuestVmCheck {
             checkPixel(first.render(false), 0xabcdef);
             first.pointer("down", 1, 2);
             checkPixel(first.render(false), 0x010203);
+            checkNumber(first, "serialProbe", "()I", 1);
+            if (!first.hasSerialEvents()) throw new AssertionError("Missing serial callback");
+            first.runSerialEvent();
+            checkNumber(first, "serialValue", "()I", 42);
+            first.invokeStatic(first.entryClass(), "showGameCanvas", "()V");
+            checkPixel(first.render(false), 0x225588);
+            first.key(53, true);
+            first.key(53, false);
+            checkNumber(first, "gameKeys", "()I", 256);
+            checkNumber(first, "gameKeys", "()I", 0);
             first.pauseMidlet();
             first.startMidlet();
             first.destroyMidlet();

@@ -2,6 +2,7 @@ package com.j2meplay.aot;
 
 import java.io.*;
 import java.util.*;
+import com.j2meplay.aot.ClassFileParser.*;
 
 /**
  * Java AOT guest interpreter under development.
@@ -9,35 +10,47 @@ import java.util.*;
  * Unsupported opcodes fail explicitly until their semantics are implemented.
  */
 public final class GuestVm implements Closeable {
-    private static final int MAX_STEPS = 20_000_000;
-    private static final int MAX_ARRAY_LENGTH = 65536;
-    private static final String MIDLET = "javax/microedition/midlet/MIDlet";
-    private static final String CANVAS = "javax/microedition/lcdui/Canvas";
-    private static final String DISPLAY = "javax/microedition/lcdui/Display";
+    static final int MAX_STEPS = 20_000_000;
+    static final int MAX_ARRAY_LENGTH = 65536;
+    static final String MIDLET = "javax/microedition/midlet/MIDlet";
+    static final String GAME_CANVAS = "javax/microedition/lcdui/game/GameCanvas";
+    static final String CANVAS = "javax/microedition/lcdui/Canvas";
+    static final String DISPLAY = "javax/microedition/lcdui/Display";
     private static final String DISPLAYABLE = "javax/microedition/lcdui/Displayable";
-    private static final String GRAPHICS = "javax/microedition/lcdui/Graphics";
+    static final String GRAPHICS = "javax/microedition/lcdui/Graphics";
     private final GuestJar jar;
     private final RmsHost rms;
     private final UtilityHost utilities = new UtilityHost();
     private final NetworkHost network;
     private final LcduiHost ui = new LcduiHost(this::callback);
     private final MidpGraphics graphics;
-    private final Object display = new Object();
+    final Object display = new Object();
     private volatile GuestObject canvas;
     private volatile Object current;
-    private volatile boolean repaint;
-    private final Set<Integer> heldKeys = new HashSet<>();
+    private final java.util.concurrent.atomic.AtomicBoolean repaint = new java.util.concurrent.atomic.AtomicBoolean();
+    private final Set<Integer> heldKeys = Collections.synchronizedSet(new HashSet<Integer>());
+    private final java.util.concurrent.ArrayBlockingQueue<Object> serialEvents =
+            new java.util.concurrent.ArrayBlockingQueue<>(128);
+    private volatile Runnable serialWakeup;
+    void setSerialWakeup(Runnable wakeup) { serialWakeup = wakeup; }
+    boolean hasSerialEvents() { return !serialEvents.isEmpty(); }
+    void runSerialEvent() throws IOException {
+        Object event = serialEvents.poll();
+        if (event != null && !destroyed) runRunnable(event);
+    }
+    final Map<ClassData, ClassState> classStates = new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String, ClassData> classes = Collections.synchronizedMap(new HashMap<String, ClassData>());
     private final Map<String, String> strings = Collections.synchronizedMap(new HashMap<String, String>());
     private final Map<String, CoreHost.ClassRef> classReferences = new HashMap<>();
     private final CoreHost.Ref guestLoader = new CoreHost.Ref("java/lang/ClassLoader");
-    private final ThreadLocal<ExecutionContext> streamContext = new ThreadLocal<>();
+    final ThreadLocal<ExecutionContext> streamContext = new ThreadLocal<>();
+    private final BytecodeInterpreter interpreter = new BytecodeInterpreter(this);
     private final CoreHost.Ref defaultOutput = new CoreHost.Ref("java/io/PrintStream",
             new PrintStream(new OutputStream() { @Override public void write(int value) {} }));
-    private Object guestOut = defaultOutput, guestErr = defaultOutput;
+    Object guestOut = defaultOutput, guestErr = defaultOutput;
     private GuestObject midlet;
     private volatile boolean destroyed;
-    private final GuestThreads threads = new GuestThreads(this::runThread);
+    final GuestThreads threads = new GuestThreads(this::runThread);
 
     public GuestVm(File file) throws IOException { this(file, 240, 320); }
     public GuestVm(File file, int width, int height) throws IOException {
@@ -54,60 +67,110 @@ public final class GuestVm implements Closeable {
     }
 
     public byte[] render(boolean force) throws IOException {
-        if (destroyed || current == null || (!repaint && !force && canvas != null)) return null;
-        repaint = false;
+        Object shown = current;
+        if (destroyed || shown == null) return null;
+        GuestObject target = isInstance(shown, CANVAS) ? (GuestObject) shown : null;
+        boolean dirty = repaint.getAndSet(false);
+        if (target != null && target.gameCanvas != null && target.gameCanvas.present(graphics))
+            return current == shown ? graphics.bgra() : null;
+        if (!dirty && !force && target != null) return null;
         graphics.reset();
-        if (canvas != null) invokeCanvas("paint", "(Ljavax/microedition/lcdui/Graphics;)V", graphics);
-        else ui.render(uiRef(current), graphics);
+        if (target != null) invokeCanvas(target, "paint", "(Ljavax/microedition/lcdui/Graphics;)V", graphics);
+        else ui.render(uiRef(shown), graphics);
+        if (current != shown) { repaint.set(true); return null; }
         return graphics.bgra();
     }
 
     public void key(int code, boolean down) throws IOException {
         if (destroyed || current == null) return;
-        if (canvas == null) { if (down) ui.key(uiRef(current), current, code); repaint = true; return; }
+        GuestObject target = canvas;
+        if (target == null) { if (down) ui.key(uiRef(current), current, code); repaint.set(true); return; }
         String method = down ? (heldKeys.add(code) ? "keyPressed" : "keyRepeated") : "keyReleased";
         if (!down) heldKeys.remove(code);
-        invokeCanvas(method, "(I)V", code);
-        repaint = true;
+        if (target.gameCanvas != null) {
+            if (down) target.gameCanvas.pressed(keyMask(code));
+            if (target.gameCanvas.suppressKeys && keyMask(code) != 0) return;
+        }
+        invokeCanvas(target, method, "(I)V", code);
+        repaint.set(true);
     }
 
     public void pointer(String phase, int x, int y) throws IOException {
         if (destroyed || current == null) return;
-        if (canvas == null) { if ("up".equals(phase)) ui.pointer(uiRef(current), current, x, y, graphics); repaint = true; return; }
+        if (canvas == null) { if ("up".equals(phase)) ui.pointer(uiRef(current), current, x, y, graphics); repaint.set(true); return; }
         String method = "down".equals(phase) ? "pointerPressed" :
                 ("up".equals(phase) ? "pointerReleased" : "pointerDragged");
         invokeCanvas(method, "(II)V", x, y);
-        repaint = true;
+        repaint.set(true);
     }
 
     private void invokeCanvas(String name, String descriptor, Object... args) throws IOException {
-        ClassData owner = canvas.type;
-        while (owner != null && !owner.methods.containsKey(name + descriptor)) owner = parent(owner);
-        if (owner != null) execute(owner, name, descriptor, canvas, args, new int[]{MAX_STEPS}, 0);
-        else if ("paint".equals(name)) throw new AbstractMethodError("Canvas.paint");
+        GuestObject target = canvas;
+        if (target != null) invokeCanvas(target, name, descriptor, args);
     }
 
-    private boolean canvasHostMethod(Member ref) {
+    private void invokeCanvas(GuestObject target, String name, String descriptor, Object... args) throws IOException {
+        ClassData owner = target.type;
+        while (owner != null && !owner.methods.containsKey(name + descriptor)) owner = parent(owner);
+        ExecutionContext context = streamContext.get();
+        if (owner != null) execute(owner, name, descriptor, target, args,
+                context == null ? new int[]{MAX_STEPS} : context.budget,
+                context == null ? 0 : context.depth + 1);
+        else if ("paint".equals(name)) {
+            if (target.gameCanvas == null) throw new AbstractMethodError("Canvas.paint");
+            graphics.copyRegion(target.gameCanvas.buffer, 0, 0, graphics.width, graphics.height);
+        }
+    }
+
+    boolean canvasHostMethod(Member ref) {
         switch (ref.name + ref.descriptor) {
             case "getWidth()I": case "getHeight()I": case "repaint()V":
             case "repaint(IIII)V": case "serviceRepaints()V":
             case "setFullScreenMode(Z)V": case "hasPointerEvents()Z":
             case "hasPointerMotionEvents()Z": case "hasRepeatEvents()Z":
             case "getGameAction(I)I": case "getKeyCode(I)I":
-            case "getKeyName(I)Ljava/lang/String;": case "isShown()Z": return true;
+            case "getKeyName(I)Ljava/lang/String;": case "isShown()Z":
+            case "getGraphics()Ljavax/microedition/lcdui/Graphics;":
+            case "getKeyStates()I": case "flushGraphics()V": case "flushGraphics(IIII)V": return true;
             default: return false;
         }
     }
 
-    private Object invokeCanvasHost(Member ref, Object[] args) {
+    Object invokeCanvasHost(Member ref, Object instance, Object[] args) {
+        GuestObject target = (GuestObject) instance;
         switch (ref.name + ref.descriptor) {
-            case "<init>()V": case "setFullScreenMode(Z)V": return null;
+            case "<init>(Z)V":
+                if (!GAME_CANVAS.equals(ref.owner)) throw new NoSuchMethodError(ref.owner + ".<init>(Z)V");
+                target.gameCanvas = new GameCanvasState(graphics.width, graphics.height, integer(args[0]) != 0);
+                return null;
+            case "getGraphics()Ljavax/microedition/lcdui/Graphics;":
+                return requireGameCanvas(target).buffer;
+            case "getKeyStates()I":
+                int mask = 0;
+                synchronized (heldKeys) { if (canvas == target) for (int key : heldKeys) mask |= keyMask(key); }
+                return requireGameCanvas(target).consumeKeys(mask);
+            case "flushGraphics()V": case "flushGraphics(IIII)V":
+                GameCanvasState state = requireGameCanvas(target);
+                if (canvas == target) {
+                    int x = args.length == 0 ? 0 : integer(args[0]);
+                    int y = args.length == 0 ? 0 : integer(args[1]);
+                    int w = args.length == 0 ? graphics.width : integer(args[2]);
+                    int h = args.length == 0 ? graphics.height : integer(args[3]);
+                    state.flush(x, y, w, h);
+                }
+                return null;
+            case "paint(Ljavax/microedition/lcdui/Graphics;)V":
+                ((MidpGraphics)args[0]).copyRegion(requireGameCanvas(target).buffer, 0, 0, graphics.width, graphics.height);
+                return null;
+            case "<init>()V": case "setFullScreenMode(Z)V":
+            case "showNotify()V": case "hideNotify()V": case "sizeChanged(II)V": return null;
             case "getWidth()I": return graphics.width;
             case "getHeight()I": return graphics.height;
             case "repaint()V": case "repaint(IIII)V": case "serviceRepaints()V":
-                repaint = true; return null;
+                repaint.set(true); return null;
             case "hasPointerEvents()Z": case "hasPointerMotionEvents()Z":
-            case "hasRepeatEvents()Z": case "isShown()Z": return 1;
+            case "hasRepeatEvents()Z": return 1;
+            case "isShown()Z": return current == instance ? 1 : 0;
             case "getKeyCode(I)I":
                 switch ((Integer) args[0]) {
                     case 1: return -1;
@@ -148,26 +211,65 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private Object invokeDisplay(Member ref, Object[] args) throws IOException {
+    private static GameCanvasState requireGameCanvas(GuestObject target) {
+        if (target.gameCanvas == null) throw new NoSuchMethodError(GAME_CANVAS);
+        return target.gameCanvas;
+    }
+
+    private static int keyMask(int code) {
+        switch (code) {
+            case -1: case 50: return 1 << 1;
+            case -3: case 52: return 1 << 2;
+            case -4: case 54: return 1 << 5;
+            case -2: case 56: return 1 << 6;
+            case -5: case 53: return 1 << 8;
+            case 49: return 1 << 9;
+            case 51: return 1 << 10;
+            case 55: return 1 << 11;
+            case 57: return 1 << 12;
+            default: return 0;
+        }
+    }
+
+    Object invokeDisplay(Member ref, Object[] args) throws IOException {
         switch (ref.name + ref.descriptor) {
             case "setCurrent(Ljavax/microedition/lcdui/Displayable;)V":
                 if (args[0] != null && !isInstance(args[0], DISPLAYABLE)) throw new IllegalArgumentException("Not a Displayable");
-                current = args[0];
-                canvas = isInstance(current, CANVAS) ? (GuestObject) current : null;
-                heldKeys.clear();
-                repaint = true;
+                changeDisplay(args[0]);
                 return null;
             case "getCurrent()Ljavax/microedition/lcdui/Displayable;": return current;
             case "isColor()Z": return 1;
             case "numColors()I": return 16777216;
             case "numAlphaLevels()I": return 256;
-            case "callSerially(Ljava/lang/Runnable;)V": runRunnable(args[0]); return null;
+            case "callSerially(Ljava/lang/Runnable;)V":
+                if (args[0] == null) throw new NullPointerException();
+                if (!isInstance(args[0], "java/lang/Runnable")) throw new IllegalArgumentException("Invalid Runnable");
+                if (!serialEvents.offer(args[0])) throw new VmLimit("MIDP event queue is full");
+                Runnable wakeup = serialWakeup;
+                if (wakeup != null) wakeup.run();
+                return null;
             case "setCurrent(Ljavax/microedition/lcdui/Alert;Ljavax/microedition/lcdui/Displayable;)V":
                 uiRef(args[0]).next = args[1];
-                current = args[0]; canvas = null; repaint = true; return null;
+                changeDisplay(args[0]); return null;
             default: throw new NoSuchMethodError(DISPLAY + "." + ref.name + ref.descriptor);
         }
     }
+    private void changeDisplay(Object next) throws IOException {
+        if (current == next) { repaint.set(true); return; }
+        GuestObject previous = canvas;
+        GuestObject target = isInstance(next, CANVAS) ? (GuestObject) next : null;
+        canvas = target;
+        current = next;
+        heldKeys.clear();
+        if (previous != null && previous.gameCanvas != null) previous.gameCanvas.consumeKeys(0);
+        if (previous != null) invokeCanvas(previous, "hideNotify", "()V");
+        if (target != null && current == next) {
+            invokeCanvas(target, "sizeChanged", "(II)V", graphics.width, graphics.height);
+            if (current == next) invokeCanvas(target, "showNotify", "()V");
+        }
+        repaint.set(true);
+    }
+
     public String entryClass() { return jar.entryClass(); }
 
     public void startMidlet() throws IOException {
@@ -216,31 +318,33 @@ public final class GuestVm implements Closeable {
         return execute(cls, name, descriptor, null, args, budget, 0);
     }
 
-    private synchronized ClassData load(String name) throws IOException {
+    synchronized ClassData load(String name) throws IOException {
         ClassData data = classes.get(name);
         if (data == null) {
             if (classes.size() >= 2048) throw new VmLimit("Guest class limit exceeded");
             byte[] bytes = jar.classBytes(name);
             if (bytes == null) throw new NoClassDefFoundError(name);
-            data = new ClassData(bytes);
+            data = ClassFileParser.parse(bytes);
             if (!name.equals(data.name)) throw new ClassFormatError("Wrong class: " + name);
+            classStates.put(data, new ClassState());
             classes.put(name, data);
         }
         return data;
     }
 
-    private void initialize(ClassData cls, int[] budget, int depth) throws IOException {
-        synchronized (cls) {
-        if (cls.initialization == 2 || cls.initialization == 1) return;
-        if (cls.initialization == 3) throw new NoClassDefFoundError(cls.name);
+    void initialize(ClassData cls, int[] budget, int depth) throws IOException {
+        ClassState state = classStates.get(cls);
+        synchronized (state) {
+        if (state.initialization == 2 || state.initialization == 1) return;
+        if (state.initialization == 3) throw new NoClassDefFoundError(cls.name);
         if (depth >= 128) throw new StackOverflowError();
-        cls.initialization = 1;
+        state.initialization = 1;
         try {
             for (FieldData field : cls.fields.values()) {
                 if (field.isStatic()) {
                     Object value = field.constant == 0 ? defaultValue(field.descriptor)
                             : constant(cls, field.constant);
-                    cls.staticValues.put(field, value);
+                    state.staticValues.put(field, value);
                 }
             }
             if (!hostRoot(cls.parent) && cls.parent != null) {
@@ -249,9 +353,9 @@ public final class GuestVm implements Closeable {
             if (cls.methods.containsKey("<clinit>()V")) {
                 execute(cls, "<clinit>", "()V", null, new Object[0], budget, depth + 1);
             }
-            cls.initialization = 2;
+            state.initialization = 2;
         } catch (IOException | RuntimeException | Error failure) {
-            cls.initialization = 3;
+            state.initialization = 3;
             throw failure;
         }
         }
@@ -267,7 +371,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private GuestObject allocate(ClassData cls, int depth) throws IOException {
+    GuestObject allocate(ClassData cls, int depth) throws IOException {
         GuestObject object = new GuestObject(cls);
         ClassData current = cls;
         while (current != null) {
@@ -280,22 +384,22 @@ public final class GuestVm implements Closeable {
         return object;
     }
 
-    private ClassData parent(ClassData cls) throws IOException {
+    ClassData parent(ClassData cls) throws IOException {
         return cls.parent == null || hostRoot(cls.parent) ? null : load(cls.parent);
     }
 
     private static boolean hostRoot(String name) {
-        return CoreHost.supports(name) || MIDLET.equals(name) || CANVAS.equals(name);
+        return CoreHost.supports(name) || MIDLET.equals(name) || CANVAS.equals(name) || GAME_CANVAS.equals(name);
     }
 
-    private ClassData methodOwner(ClassData cls, String key) throws IOException {
+    ClassData methodOwner(ClassData cls, String key) throws IOException {
         for (int depth = 0; cls != null && depth < 128; depth++, cls = parent(cls)) {
             if (cls.methods.containsKey(key)) return cls;
         }
         throw new NoSuchMethodError(key);
     }
 
-    private FieldData resolveField(ClassData cls, Member ref) throws IOException {
+    FieldData resolveField(ClassData cls, Member ref) throws IOException {
         for (int depth = 0; cls != null && depth < 128; depth++, cls = parent(cls)) {
             FieldData field = cls.fields.get(ref.name + ref.descriptor);
             if (field != null) return field;
@@ -303,7 +407,7 @@ public final class GuestVm implements Closeable {
         throw new NoSuchFieldError(ref.owner + "." + ref.name);
     }
 
-    private boolean isInstance(Object value, String type) throws IOException {
+    boolean isInstance(Object value, String type) throws IOException {
         if (value == null) return false;
         if ("java/lang/Object".equals(type)) return true;
         if (value instanceof ReferenceArray) {
@@ -348,6 +452,7 @@ public final class GuestVm implements Closeable {
         if (source == null) return false;
         if (source.equals(target) || "java/lang/Object".equals(target)) return true;
         if (depth >= 128 || !visited.add(source)) return false;
+        if (GAME_CANVAS.equals(source)) return CANVAS.equals(target) || DISPLAYABLE.equals(target);
         if (CANVAS.equals(source)) return DISPLAYABLE.equals(target);
         if ("java/lang/String".equals(source)) {
             return "java/io/Serializable".equals(target) || "java/lang/Comparable".equals(target) ||
@@ -371,373 +476,7 @@ public final class GuestVm implements Closeable {
 
     private Object execute(ClassData cls, String name, String descriptor, Object receiver, Object[] args,
                            int[] budget, int depth) throws IOException {
-        if (depth >= 128) throw new StackOverflowError();
-        String owner = cls.name;
-        MethodData method = cls.methods.get(name + descriptor);
-        if (method == null || method.code == null) throw new NoSuchMethodError(owner + "." + name);
-        boolean isStatic = (method.access & 8) != 0;
-        if (isStatic != (receiver == null)) throw new IncompatibleClassChangeError(name);
-        int localOffset = isStatic ? 0 : 1;
-        if (args.length != argumentCount(descriptor) || args.length + localOffset > method.locals) {
-            throw new IllegalArgumentException("Invalid arguments");
-        }
-        Object[] locals = new Object[method.locals];
-        if (!isStatic) locals[0] = receiver;
-        for (Object arg : args) {
-            int slots = slots(arg);
-            if (localOffset + slots > locals.length) throw new VerifyError("Guest argument slots");
-            locals[localOffset] = arg;
-            localOffset += slots;
-        }
-        ArrayList<Object> stack = new ArrayList<>(method.stack);
-        byte[] code = method.code;
-        int pc = 0;
-        GuestThreads.Monitor implicit = null;
-        ArrayList<GuestThreads.Monitor> acquired = new ArrayList<>();
-        if ((method.access & 32) != 0) {
-            implicit = threads.monitor(isStatic ? classReference(cls.name) : receiver);
-            threads.acquire(implicit);
-        }
-        ExecutionContext previous = streamContext.get();
-        streamContext.set(new ExecutionContext(budget, depth));
-        try {
-        while (pc < code.length) {
-            if (--budget[0] < 0) {
-                if (threads.stopped() || !threads.isWorker()) throw new VmLimit("Guest instruction budget exceeded");
-                budget[0] = MAX_STEPS;
-                Thread.yield();
-            }
-            if ((budget[0] & 1023) == 0 && threads.stopped())
-                throw new VmLimit("Guest thread stopped");
-            int start = pc;
-            int op = code[pc++] & 255;
-            try {
-            switch (op) {
-                case 0: break;
-                case 1: stack.add(null); break;
-                case 2: case 3: case 4: case 5: case 6: case 7: case 8:
-                    stack.add(op - 3); break;
-                case 9: case 10: stack.add((long) (op - 9)); break;
-                case 11: case 12: case 13: stack.add((float) (op - 11)); break;
-                case 14: case 15: stack.add((double) (op - 14)); break;
-                case 16: stack.add((int) code[pc++]); break;
-                case 17: stack.add((int) (short) u2(code, pc)); pc += 2; break;
-                case 18: stack.add(constant(cls, code[pc++] & 255)); break;
-                case 19: case 20: stack.add(constant(cls, u2(code, pc))); pc += 2; break;
-                case 21: case 22: case 23: case 24: case 25: stack.add(locals[code[pc++] & 255]); break;
-                case 26: case 27: case 28: case 29: stack.add(locals[op - 26]); break;
-                case 30: case 31: case 32: case 33: stack.add(locals[op - 30]); break;
-                case 34: case 35: case 36: case 37: stack.add(locals[op - 34]); break;
-                case 38: case 39: case 40: case 41: stack.add(locals[op - 38]); break;
-                case 42: case 43: case 44: case 45: stack.add(locals[op - 42]); break;
-                case 54: case 55: case 56: case 57: case 58: locals[code[pc++] & 255] = pop(stack); break;
-                case 59: case 60: case 61: case 62: locals[op - 59] = pop(stack); break;
-                case 63: case 64: case 65: case 66: locals[op - 63] = pop(stack); break;
-                case 67: case 68: case 69: case 70: locals[op - 67] = pop(stack); break;
-                case 71: case 72: case 73: case 74: locals[op - 71] = pop(stack); break;
-                case 75: case 76: case 77: case 78: locals[op - 75] = pop(stack); break;
-                case 46: case 47: case 48: case 49: case 50: case 51: case 52: case 53: {
-                    int index = integer(pop(stack));
-                    stack.add(arrayGet(op, pop(stack), index));
-                    break;
-                }
-                case 79: case 80: case 81: case 82: case 83: case 84: case 85: case 86: {
-                    Object value = pop(stack);
-                    int index = integer(pop(stack));
-                    arraySet(op, pop(stack), index, value);
-                    break;
-                }
-                case 87: case 88: case 89: case 90: case 91: case 92: case 93: case 94: case 95:
-                    stackOperation(op, stack); break;
-                case 96: case 100: case 104: case 108: case 112:
-                case 120: case 122: case 124: case 126: case 128: case 130: {
-                    int b = integer(pop(stack)), a = integer(pop(stack));
-                    stack.add(binary(op, a, b)); break;
-                }
-                case 116: stack.add(-integer(pop(stack))); break;
-                case 97: case 101: case 105: case 109: case 113:
-                case 121: case 123: case 125: case 127: case 129: case 131: {
-                    Number b = (Number) pop(stack);
-                    long a = (Long) pop(stack);
-                    stack.add(longBinary(op, a, b.longValue())); break;
-                }
-                case 98: case 102: case 106: case 110: case 114: {
-                    float b = (Float) pop(stack), a = (Float) pop(stack);
-                    stack.add(floatBinary(op, a, b)); break;
-                }
-                case 99: case 103: case 107: case 111: case 115: {
-                    double b = (Double) pop(stack), a = (Double) pop(stack);
-                    stack.add(doubleBinary(op, a, b)); break;
-                }
-                case 117: stack.add(-(Long) pop(stack)); break;
-                case 118: stack.add(-(Float) pop(stack)); break;
-                case 119: stack.add(-(Double) pop(stack)); break;
-                case 132: {
-                    int index = code[pc++] & 255;
-                    locals[index] = integer(locals[index]) + code[pc++]; break;
-                }
-                case 133: case 134: case 135: case 136: case 137: case 138:
-                case 139: case 140: case 141: case 142: case 143: case 144:
-                case 145: case 146: case 147:
-                    stack.add(convert(op, (Number) pop(stack))); break;
-                case 148: {
-                    long b = (Long) pop(stack), a = (Long) pop(stack);
-                    stack.add(Long.compare(a, b)); break;
-                }
-                case 149: case 150: case 151: case 152: {
-                    double b = ((Number) pop(stack)).doubleValue();
-                    double a = ((Number) pop(stack)).doubleValue();
-                    stack.add(Double.isNaN(a) || Double.isNaN(b) ?
-                            (op == 149 || op == 151 ? -1 : 1) : (a < b ? -1 : a > b ? 1 : 0));
-                    break;
-                }
-                case 153: case 154: case 155: case 156: case 157: case 158: {
-                    int value = integer(pop(stack));
-                    int offset = (short) u2(code, pc); pc += 2;
-                    if (compare(op - 153, value, 0)) pc = start + offset;
-                    break;
-                }
-                case 159: case 160: case 161: case 162: case 163: case 164: {
-                    int b = integer(pop(stack)), a = integer(pop(stack));
-                    int offset = (short) u2(code, pc); pc += 2;
-                    if (compare(op - 159, a, b)) pc = start + offset;
-                    break;
-                }
-                case 165: case 166: {
-                    Object b = pop(stack), a = pop(stack);
-                    int offset = (short) u2(code, pc); pc += 2;
-                    if ((a == b) == (op == 165)) pc = start + offset;
-                    break;
-                }
-                case 167: pc = start + (short) u2(code, pc); break;
-                case 168: stack.add(pc + 2); pc = start + (short) u2(code, pc); break;
-                case 169: pc = integer(locals[code[pc] & 255]); break;
-                case 170: case 171:
-                    pc = switchTarget(code, start, pc, op, integer(pop(stack))); break;
-                case 172: case 173: case 174: case 175: case 176: return pop(stack);
-                case 177: return null;
-                case 178: case 179: case 180: case 181: {
-                    Member ref = cls.member(u2(code, pc)); pc += 2;
-                    if (ref.owner.equals("java/lang/System") && ref.descriptor.equals("Ljava/io/PrintStream;")) {
-                        if (op == 178 && ref.name.equals("out")) { stack.add(guestOut); break; }
-                        if (op == 178 && ref.name.equals("err")) { stack.add(guestErr); break; }
-                    }
-                    if (op == 178 && CoreHost.supports(ref.owner)) {
-                        stack.add(CoreHost.field(ref.owner, ref.name, ref.descriptor));
-                        break;
-                    }
-                    FieldData field = resolveField(load(ref.owner), ref);
-                    boolean staticOp = op == 178 || op == 179;
-                    if (staticOp != field.isStatic()) throw new IncompatibleClassChangeError(ref.name);
-                    if (staticOp) {
-                        initialize(field.owner, budget, depth + 1);
-                        if (op == 178) stack.add(field.owner.staticValues.get(field));
-                        else field.owner.staticValues.put(field, pop(stack));
-                    } else if (op == 180) {
-                        GuestObject object = (GuestObject) pop(stack);
-                        if (object == null) throw new NullPointerException("Guest field " + ref.owner + "." + ref.name + " in " + cls.name + "." + name + ":" + start);
-                        if (!object.values.containsKey(field)) throw new VerifyError("Wrong field receiver");
-                        stack.add(object.values.get(field));
-                    } else {
-                        Object value = pop(stack);
-                        GuestObject object = (GuestObject) pop(stack);
-                        if (object == null) throw new NullPointerException("Guest field " + ref.owner + "." + ref.name + " in " + cls.name + "." + name + ":" + start);
-                        if (!object.values.containsKey(field)) throw new VerifyError("Wrong field receiver");
-                        object.values.put(field, value);
-                    }
-                    break;
-                }
-                case 182: case 183: case 184: case 185: {
-                    Member ref = cls.member(u2(code, pc)); pc += 2;
-                    if (op == 185) pc += 2;
-                    Object[] call = new Object[argumentCount(ref.descriptor)];
-                    for (int i = call.length - 1; i >= 0; i--) call[i] = pop(stack);
-                    Object result;
-                    if (op == 184) {
-                        if (DISPLAY.equals(ref.owner) && "getDisplay(Ljavax/microedition/midlet/MIDlet;)Ljavax/microedition/lcdui/Display;".equals(ref.name + ref.descriptor)) {
-                            result = display;
-                        } else if (MidpImage.OWNER.equals(ref.owner)) {
-                            result = createImage(ref.name + ref.descriptor, call);
-                        } else if (CoreHost.supports(ref.owner)) {
-                            result = invokeCore(ref, null, call);
-                        } else {
-                            ClassData target = methodOwner(load(ref.owner), ref.name + ref.descriptor);
-                            initialize(target, budget, depth + 1);
-                            result = execute(target, ref.name, ref.descriptor, null, call, budget, depth + 1);
-                        }
-                    } else {
-                        Object instance = pop(stack);
-                        if (instance == null) throw new NullPointerException();
-                        if (instance == display && DISPLAY.equals(ref.owner)) {
-                            result = invokeDisplay(ref, call);
-                        } else if (instance instanceof MidpGraphics && GRAPHICS.equals(ref.owner)) {
-                            result = ((MidpGraphics) instance).invoke(ref.name + ref.descriptor, call);
-                        } else if (instance instanceof MidpImage && MidpImage.OWNER.equals(ref.owner)) {
-                            result = ((MidpImage) instance).invoke(ref.name + ref.descriptor, call);
-                        } else if (instance instanceof GuestObject && isInstance(instance, CANVAS) &&
-                                (CANVAS.equals(ref.owner) ||
-                                 (canvasHostMethod(ref) && isInstance(instance, ref.owner)))) {
-                            result = invokeCanvasHost(ref, call);
-                        } else if (AtomicHost.OWNER.equals(ref.owner)) {
-                            result = AtomicHost.invoke((AtomicHost.Reference) instance, ref.name, ref.descriptor, call);
-                        } else if (RandomHost.OWNER.equals(ref.owner)) {
-                            result = RandomHost.invoke((RandomHost.Reference) instance, ref.name, ref.descriptor, call);
-                        } else if (isInstance(instance, MIDLET) && isInstance(instance, ref.owner) &&
-                                (MIDLET.equals(ref.owner) ||
-                                 "getAppProperty(Ljava/lang/String;)Ljava/lang/String;".equals(ref.name + ref.descriptor) ||
-                                 "notifyDestroyed()V".equals(ref.name + ref.descriptor))) {
-                            result = invokeMidletHost(ref, call);
-                        } else if (op == 183 && "java/lang/Object".equals(ref.owner) &&
-                                "<init>".equals(ref.name) && "()V".equals(ref.descriptor) &&
-                                instance instanceof GuestObject) {
-                            result = null;
-                        } else if (instance instanceof GuestObject && isInstance(instance, ref.owner) &&
-                                (op != 183 || !CoreHost.supports(ref.owner))) {
-                            ClassData target = op == 183 ? load(ref.owner) : ((GuestObject) instance).type;
-                            if (!"<init>".equals(ref.name)) {
-                                while (target != null && !target.methods.containsKey(ref.name + ref.descriptor)) {
-                                    if (target.parent != null && CoreHost.supports(target.parent)) {
-                                        ref = new Member(target.parent, ref.name, ref.descriptor);
-                                        target = null;
-                                        break;
-                                    }
-                                    target = parent(target);
-                                }
-                            }
-                            result = target == null ? invokeCore(ref, instance, call) :
-                                    execute(target, ref.name, ref.descriptor, instance, call, budget, depth + 1);
-                        } else if (CoreHost.supports(ref.owner) || instance instanceof CoreHost.Ref) {
-                            result = invokeCore(ref, instance, call);
-                        } else {
-                            throw new UnsupportedOperationException("Guest invocation: " + ref.owner + "." + ref.name);
-                        }
-                    }
-                    if (!ref.descriptor.endsWith(")V")) stack.add(result);
-                    break;
-                }
-                case 187: {
-                    String type = cls.className(u2(code, pc)); pc += 2;
-                    if (AtomicHost.OWNER.equals(type)) stack.add(new AtomicHost.Reference());
-                    else if (RandomHost.OWNER.equals(type)) stack.add(new RandomHost.Reference());
-                    else if (CoreHost.supports(type)) stack.add(new CoreHost.Ref(type));
-                    else {
-                        ClassData target = load(type);
-                        initialize(target, budget, depth + 1);
-                        stack.add(allocate(target, 0));
-                    }
-                    break;
-                }
-                case 188: {
-                    int type = code[pc++] & 255;
-                    stack.add(primitiveArray(type, arrayLength(integer(pop(stack))))); break;
-                }
-                case 189: {
-                    String type = cls.className(u2(code, pc)); pc += 2;
-                    String arrayDescriptor = type.startsWith("[") ? "[" + type : "[L" + type + ";";
-                    stack.add(new ReferenceArray(arrayDescriptor, arrayLength(integer(pop(stack))))); break;
-                }
-                case 190: {
-                    Object array = pop(stack);
-                    stack.add(array instanceof ReferenceArray ? ((ReferenceArray) array).values.length
-                            : java.lang.reflect.Array.getLength(array));
-                    break;
-                }
-                case 191: {
-                    Object thrown = pop(stack);
-                    if (thrown == null) throw new NullPointerException();
-                    if (!isInstance(thrown, "java/lang/Throwable")) throw new VerifyError("Invalid athrow");
-                    throw new GuestThrown(thrown);
-                }
-                case 194: {
-                    GuestThreads.Monitor monitor = threads.monitor(pop(stack));
-                    threads.acquire(monitor);
-                    acquired.add(monitor);
-                    break;
-                }
-                case 195: {
-                    GuestThreads.Monitor monitor = threads.monitor(pop(stack));
-                    int index = acquired.lastIndexOf(monitor);
-                    if (index < 0) throw new IllegalMonitorStateException();
-                    acquired.remove(index);
-                    monitor.lock.unlock();
-                    break;
-                }
-                case 197: {
-                    String arrayDescriptor = cls.className(u2(code, pc)); pc += 2;
-                    int dimensions = code[pc++] & 255;
-                    int rank = 0;
-                    while (rank < arrayDescriptor.length() && arrayDescriptor.charAt(rank) == '[') rank++;
-                    if (dimensions == 0 || dimensions > rank) throw new VerifyError("Invalid array dimensions");
-                    int[] lengths = new int[dimensions];
-                    for (int i = dimensions - 1; i >= 0; i--) lengths[i] = integer(pop(stack));
-                    long arrays = 1, slots = 0;
-                    for (int length : lengths) arrayLength(length);
-                    for (int length : lengths) {
-                        slots += arrays * (1L + length);
-                        if (slots > MAX_ARRAY_LENGTH + 1L) throw new VmLimit("Guest multidimensional array limit exceeded");
-                        arrays *= length;
-                    }
-                    stack.add(multiArray(arrayDescriptor, lengths, 0));
-                    break;
-                }
-                case 192: case 193: {
-                    String type = cls.className(u2(code, pc)); pc += 2;
-                    Object value = pop(stack);
-                    boolean matches = isInstance(value, type);
-                    if (op == 193) stack.add(matches ? 1 : 0);
-                    else {
-                        if (value != null && !matches) throw new ClassCastException(type);
-                        stack.add(value);
-                    }
-                    break;
-                }
-                case 198: case 199: {
-                    Object value = pop(stack);
-                    int offset = (short) u2(code, pc); pc += 2;
-                    if ((value == null) == (op == 198)) pc = start + offset;
-                    break;
-                }
-                case 196: {
-                    int wideOp = code[pc++] & 255;
-                    int index = u2(code, pc); pc += 2;
-                    if (wideOp >= 21 && wideOp <= 25) stack.add(locals[index]);
-                    else if (wideOp >= 54 && wideOp <= 58) locals[index] = pop(stack);
-                    else if (wideOp == 132) {
-                        locals[index] = integer(locals[index]) + (short) u2(code, pc);
-                        pc += 2;
-                    } else if (wideOp == 169) pc = integer(locals[index]);
-                    else throw new UnsupportedOperationException("Guest wide opcode " + wideOp);
-                    break;
-                }
-                case 200: pc = start + s4(code, pc); break;
-                case 201: stack.add(pc + 4); pc = start + s4(code, pc); break;
-                default: throw new UnsupportedOperationException("Guest opcode " + op + " at " + owner + "." + name + ":" + start);
-            }
-            } catch (GuestThrown failure) {
-                pc = handleException(method, start, stack, failure.value);
-                if (pc < 0) throw failure;
-            } catch (GuestStreamException failure) {
-                pc = handleException(method, start, stack, failure.guest.value);
-                if (pc < 0) throw failure.guest;
-            } catch (IOException | RuntimeException failure) {
-                if (Boolean.getBoolean("jp.trace") && depth < 8) System.err.println(cls.name + "." + name + ":" + start + ": " + failure);
-                if (!CoreHost.catchable(failure)) throw failure;
-                pc = handleException(method, start, stack, failure);
-                if (pc < 0) throw failure;
-            } catch (InterruptedException failure) {
-                pc = handleException(method, start, stack, failure);
-                if (pc < 0) throw new GuestThrown(failure);
-            }
-            if (pc < 0 || pc >= code.length) throw new VerifyError("Invalid guest program counter");
-            if (stack.size() > method.stack) throw new VerifyError("Guest stack overflow");
-        }
-        throw new VerifyError("Missing return");
-        } finally {
-            if (previous == null) streamContext.remove();
-            else streamContext.set(previous);
-            for (int i = acquired.size() - 1; i >= 0; i--) acquired.get(i).lock.unlock();
-            if (implicit != null) implicit.lock.unlock();
-        }
+        return interpreter.execute(cls, name, descriptor, receiver, args, budget, depth);
     }
 
     static int arrayLength(int length) {
@@ -746,7 +485,7 @@ public final class GuestVm implements Closeable {
         return length;
     }
 
-    private Object invokeMidletHost(Member ref, Object[] args) {
+    Object invokeMidletHost(Member ref, Object[] args) {
         switch (ref.name + ref.descriptor) {
             case "<init>()V": return null;
             case "getAppProperty(Ljava/lang/String;)Ljava/lang/String;":
@@ -760,7 +499,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private Object constant(ClassData cls, int index) {
+    Object constant(ClassData cls, int index) {
         if (cls.tags[index] == 7) return classReference(cls.className(index));
         Object value = cls.constant(index);
         if (!(value instanceof String)) return value;
@@ -773,7 +512,7 @@ public final class GuestVm implements Closeable {
         return existing;
     }
 
-    private synchronized CoreHost.ClassRef classReference(String name) {
+    synchronized CoreHost.ClassRef classReference(String name) {
         CoreHost.ClassRef ref = classReferences.get(name);
         if (ref == null) {
             ref = new CoreHost.ClassRef(name);
@@ -782,7 +521,7 @@ public final class GuestVm implements Closeable {
         return ref;
     }
 
-    private Object createImage(String key, Object[] args) throws IOException {
+    Object createImage(String key, Object[] args) throws IOException {
         switch (key) {
             case "createImage(Ljava/lang/String;)Ljavax/microedition/lcdui/Image;":
                 { String path = CoreHost.string(args[0]); byte[] bytes = jar.resource(path); if (bytes == null) throw new IOException("Missing image: " + path); return MidpImage.decode(bytes); }
@@ -834,8 +573,18 @@ public final class GuestVm implements Closeable {
         return value.getClass().getName().replace('.', '/');
     }
 
-    private Object invokeCore(Member ref, Object instance, Object[] args) throws IOException, InterruptedException {
+    Object invokeCore(Member ref, Object instance, Object[] args) throws IOException, InterruptedException {
         String key = ref.name + ref.descriptor;
+        if (ref.owner.equals("java/lang/Object") && objectMethod(key))
+            return baseObjectMethod(key, instance, args);
+        if (key.equals("valueOf(Ljava/lang/Object;)Ljava/lang/String;") && ref.owner.equals("java/lang/String"))
+            return guestString(args[0]);
+        if ((ref.owner.equals("java/lang/StringBuilder") || ref.owner.equals("java/lang/StringBuffer")) &&
+                key.startsWith("append(Ljava/lang/Object;)"))
+            args[0] = guestString(args[0]);
+        if (ref.owner.equals("java/io/PrintStream") &&
+                (key.equals("print(Ljava/lang/Object;)V") || key.equals("println(Ljava/lang/Object;)V")))
+            args[0] = guestString(args[0]);
         if (ref.owner.equals(RmsHost.STORE) || ref.owner.equals(RmsHost.ENUM))
             return rms.invoke(ref.owner, key, instance, args);
         if (UtilityHost.supports(ref.owner)) return utilities.invoke(ref.owner, key, instance, args);
@@ -850,7 +599,7 @@ public final class GuestVm implements Closeable {
             if ("isShown()Z".equals(key)) return current == instance ? 1 : 0;
             if ("getWidth()I".equals(key)) return graphics.width;
             if ("getHeight()I".equals(key)) return graphics.height;
-            repaint = true;
+            repaint.set(true);
             return ui.invoke(ref.owner, key, host, args);
         }
         if (ref.owner.equals("java/util/Arrays")) return arrayUtility(key, args);
@@ -881,18 +630,16 @@ public final class GuestVm implements Closeable {
             return existing;
         }
         if (ref.owner.equals("java/lang/Class")) {
-            if (key.equals("forName(Ljava/lang/String;)Ljava/lang/Class;")) {
-                String name = CoreHost.string(args[0]).replace('.', '/');
-                if (!jar.hasClass(name) && !CoreHost.supports(name))
-                    throw new NoClassDefFoundError(name);
-                return classReference(name);
-            }
+            if (key.equals("forName(Ljava/lang/String;)Ljava/lang/Class;"))
+                return resolveClass(CoreHost.string(args[0]), true, guestLoader);
+            if (key.equals("forName(Ljava/lang/String;ZLjava/lang/ClassLoader;)Ljava/lang/Class;"))
+                return resolveClass(CoreHost.string(args[0]), integer(args[1]) != 0, args[2]);
             CoreHost.ClassRef type = (CoreHost.ClassRef) instance;
             switch (key) {
                 case "getClassLoader()Ljava/lang/ClassLoader;": {
                     String name = type.name;
                     while (name.startsWith("[")) name = componentType(name);
-                    return jar.hasClass(name) && !hostRoot(name) ? guestLoader : null;
+                    return jar.hasClass(name) && !bootstrapClass(name) ? guestLoader : null;
                 }
                 case "getName()Ljava/lang/String;": return type.name.replace('/', '.');
                 case "getSimpleName()Ljava/lang/String;": return type.name.substring(Math.max(type.name.lastIndexOf('/'), type.name.lastIndexOf('$')) + 1);
@@ -917,13 +664,8 @@ public final class GuestVm implements Closeable {
                     byte[] bytes = path.startsWith("/") ? null : jar.resource(path);
                     return bytes == null ? null : new CoreHost.Ref("java/io/ByteArrayInputStream", new ByteArrayInputStream(bytes));
                 }
-                case "loadClass(Ljava/lang/String;)Ljava/lang/Class;": {
-                    String name = CoreHost.string(args[0]).replace('.', '/');
-                    if (!jar.hasClass(name) && !hostRoot(name) &&
-                            !AtomicHost.OWNER.equals(name) && !RandomHost.OWNER.equals(name))
-                        throw new GuestThrown(new CoreHost.Ref("java/lang/ClassNotFoundException", name));
-                    return classReference(name);
-                }
+                case "loadClass(Ljava/lang/String;)Ljava/lang/Class;":
+                    return resolveClass(CoreHost.string(args[0]), false, guestLoader);
             }
         }
         if (ref.owner.equals("java/lang/System")) {
@@ -970,18 +712,103 @@ public final class GuestVm implements Closeable {
         return CoreHost.invoke(ref.owner, key, instance, args);
     }
 
-    private static final class ExecutionContext {
+    private static boolean bootstrapClass(String name) {
+        return hostRoot(name) || DISPLAY.equals(name) || DISPLAYABLE.equals(name) ||
+                GRAPHICS.equals(name) || MidpImage.OWNER.equals(name) || MidpFont.OWNER.equals(name) ||
+                AtomicHost.OWNER.equals(name) || RandomHost.OWNER.equals(name);
+    }
+
+    private CoreHost.ClassRef resolveClass(String binaryName, boolean init, Object loader) throws IOException {
+        if (binaryName == null) throw new NullPointerException();
+        String name = binaryName.replace('.', '/');
+        String component = name;
+        boolean valid = loader == null || loader == guestLoader;
+        int dimensions = 0;
+        while (component.startsWith("[")) {
+            dimensions++;
+            component = component.substring(1);
+        }
+        boolean primitiveArray = dimensions > 0 && component.length() == 1 && "ZBCSIJFD".contains(component);
+        if (dimensions > 0 && !primitiveArray) {
+            if (component.startsWith("L") && component.endsWith(";") && component.length() > 2)
+                component = component.substring(1, component.length() - 1);
+            else valid = false;
+        }
+        valid &= dimensions <= 255 && !component.isEmpty() && component.indexOf(';') < 0 && component.indexOf('[') < 0;
+        boolean host = primitiveArray || bootstrapClass(component);
+        if (!valid || (!host && (loader != guestLoader || !jar.hasClass(component))))
+            throw new GuestThrown(new CoreHost.Ref("java/lang/ClassNotFoundException", binaryName));
+        if (!host) {
+            ClassData cls = load(component);
+            if (init && dimensions == 0) {
+                ExecutionContext context = streamContext.get();
+                initialize(cls, context.budget, context.depth + 1);
+            }
+        }
+        return classReference(name);
+    }
+
+    static Object stringArray(String[] values) {
+        ReferenceArray array = new ReferenceArray("[Ljava/lang/String;", arrayLength(values.length));
+        System.arraycopy(values, 0, array.values, 0, values.length);
+        return array;
+    }
+
+    static final class ExecutionContext {
         final int[] budget;
         final int depth;
         ExecutionContext(int[] budget, int depth) { this.budget = budget; this.depth = depth; }
     }
 
-    private ClassData streamOverride(GuestObject object, String key) throws IOException {
+    ClassData virtualOverride(GuestObject object, String key) throws IOException {
         for (ClassData cls = object.type; cls != null; cls = parent(cls)) {
             MethodData method = cls.methods.get(key);
-            if (method != null && method.code != null && (method.access & 8) == 0) return cls;
+            if (method != null && method.code != null && (method.access & (8 | 2)) == 0) return cls;
         }
         return null;
+    }
+
+    static boolean objectMethod(String key) {
+        return key.equals("toString()Ljava/lang/String;") || key.equals("hashCode()I") ||
+                key.equals("equals(Ljava/lang/Object;)Z");
+    }
+
+    Object virtualObjectMethod(String key, Object instance, Object[] args) throws IOException {
+        if (instance instanceof GuestObject) {
+            GuestObject object = (GuestObject) instance;
+            ClassData target = virtualOverride(object, key);
+            ExecutionContext context = streamContext.get();
+            if (target != null && context != null) {
+                int split = key.indexOf('(');
+                return execute(target, key.substring(0, split), key.substring(split), object,
+                        args, context.budget, context.depth + 1);
+            }
+        }
+        Object value = CoreHost.value(instance);
+        if (value instanceof String || value instanceof Number || value instanceof Boolean) {
+            switch (key) {
+                case "toString()Ljava/lang/String;": return value.toString();
+                case "hashCode()I": return value.hashCode();
+                case "equals(Ljava/lang/Object;)Z": return value.equals(CoreHost.value(args[0])) ? 1 : 0;
+            }
+        }
+        return baseObjectMethod(key, instance, args);
+    }
+
+    private Object baseObjectMethod(String key, Object instance, Object[] args) {
+        switch (key) {
+            case "equals(Ljava/lang/Object;)Z": return instance == args[0] ? 1 : 0;
+            case "hashCode()I": return System.identityHashCode(instance);
+            case "toString()Ljava/lang/String;":
+                return guestType(instance).replace('/', '.') + "@" +
+                        Integer.toHexString(System.identityHashCode(instance));
+            default: throw new NoSuchMethodError(key);
+        }
+    }
+
+    private String guestString(Object value) throws IOException {
+        if (value == null) return "null";
+        return CoreHost.string(virtualObjectMethod("toString()Ljava/lang/String;", value, new Object[0]));
     }
 
     private Object streamCallback(GuestObject object, ClassData cls, String name, String descriptor,
@@ -999,7 +826,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static final class GuestStreamException extends IOException {
+    static final class GuestStreamException extends IOException {
         final GuestThrown guest;
         GuestStreamException(GuestThrown guest) { this.guest = guest; }
     }
@@ -1022,52 +849,52 @@ public final class GuestVm implements Closeable {
                     (InputStream) object.host.value : null;
         }
         @Override public int read() throws IOException {
-            ClassData cls = streamOverride(object, "read()I");
+            ClassData cls = virtualOverride(object, "read()I");
             if (cls != null) return integer(streamCallback(object, cls, "read", "()I"));
             if (backing() != null) return backing().read();
             throw new AbstractMethodError("InputStream.read()I");
         }
         @Override public int read(byte[] bytes, int offset, int length) throws IOException {
-            ClassData cls = streamOverride(object, "read([BII)I");
+            ClassData cls = virtualOverride(object, "read([BII)I");
             if (cls != null) return integer(streamCallback(object, cls, "read", "([BII)I", bytes, offset, length));
             return backing() != null ? backing().read(bytes, offset, length) : super.read(bytes, offset, length);
         }
         @Override public int read(byte[] bytes) throws IOException {
-            ClassData cls = streamOverride(object, "read([B)I");
+            ClassData cls = virtualOverride(object, "read([B)I");
             if (cls != null) return integer(streamCallback(object, cls, "read", "([B)I", bytes));
             return super.read(bytes);
         }
         @Override public int available() throws IOException {
-            ClassData cls = streamOverride(object, "available()I");
+            ClassData cls = virtualOverride(object, "available()I");
             if (cls != null) return integer(streamCallback(object, cls, "available", "()I"));
             return backing() != null ? backing().available() : 0;
         }
         @Override public long skip(long count) throws IOException {
-            ClassData cls = streamOverride(object, "skip(J)J");
+            ClassData cls = virtualOverride(object, "skip(J)J");
             if (cls != null) return (Long) streamCallback(object, cls, "skip", "(J)J", count);
             return super.skip(count);
         }
         @Override public void close() throws IOException {
-            ClassData cls = streamOverride(object, "close()V");
+            ClassData cls = virtualOverride(object, "close()V");
             if (cls != null) streamCallback(object, cls, "close", "()V");
             else if (backing() != null) backing().close();
         }
         @Override public void reset() throws IOException {
-            ClassData cls = streamOverride(object, "reset()V");
+            ClassData cls = virtualOverride(object, "reset()V");
             if (cls != null) streamCallback(object, cls, "reset", "()V");
             else if (backing() != null) backing().reset();
             else super.reset();
         }
         @Override public void mark(int limit) {
             try {
-                ClassData cls = streamOverride(object, "mark(I)V");
+                ClassData cls = virtualOverride(object, "mark(I)V");
                 if (cls != null) streamCallback(object, cls, "mark", "(I)V", limit);
                 else if (backing() != null) backing().mark(limit);
             } catch (IOException e) { throw new GuestThrown(e); }
         }
         @Override public boolean markSupported() {
             try {
-                ClassData cls = streamOverride(object, "markSupported()Z");
+                ClassData cls = virtualOverride(object, "markSupported()Z");
                 if (cls != null) return integer(streamCallback(object, cls, "markSupported", "()Z")) != 0;
                 return backing() != null && backing().markSupported();
             } catch (IOException e) { throw new GuestThrown(e); }
@@ -1095,29 +922,29 @@ public final class GuestVm implements Closeable {
                     (OutputStream) object.host.value : null;
         }
         @Override public void write(int value) throws IOException {
-            ClassData cls = streamOverride(object, "write(I)V");
+            ClassData cls = virtualOverride(object, "write(I)V");
             if (cls != null) streamCallback(object, cls, "write", "(I)V", value);
             else if (backing() != null) backing().write(value);
             else throw new AbstractMethodError("OutputStream.write(I)V");
         }
         @Override public void write(byte[] bytes, int offset, int length) throws IOException {
-            ClassData cls = streamOverride(object, "write([BII)V");
+            ClassData cls = virtualOverride(object, "write([BII)V");
             if (cls != null) streamCallback(object, cls, "write", "([BII)V", bytes, offset, length);
             else if (backing() != null) backing().write(bytes, offset, length);
             else super.write(bytes, offset, length);
         }
         @Override public void write(byte[] bytes) throws IOException {
-            ClassData cls = streamOverride(object, "write([B)V");
+            ClassData cls = virtualOverride(object, "write([B)V");
             if (cls != null) streamCallback(object, cls, "write", "([B)V", bytes);
             else super.write(bytes);
         }
         @Override public void flush() throws IOException {
-            ClassData cls = streamOverride(object, "flush()V");
+            ClassData cls = virtualOverride(object, "flush()V");
             if (cls != null) streamCallback(object, cls, "flush", "()V");
             else if (backing() != null) backing().flush();
         }
         @Override public void close() throws IOException {
-            ClassData cls = streamOverride(object, "close()V");
+            ClassData cls = virtualOverride(object, "close()V");
             if (cls != null) streamCallback(object, cls, "close", "()V");
             else if (backing() != null) backing().close();
         }
@@ -1227,7 +1054,10 @@ public final class GuestVm implements Closeable {
     private void runRunnable(Object receiver) throws IOException {
         if (!(receiver instanceof GuestObject)) throw new IllegalArgumentException("Invalid Runnable");
         ClassData owner = methodOwner(((GuestObject) receiver).type, "run()V");
-        execute(owner, "run", "()V", receiver, new Object[0], new int[]{MAX_STEPS}, 0);
+        ExecutionContext context = streamContext.get();
+        execute(owner, "run", "()V", receiver, new Object[0],
+                context == null ? new int[]{MAX_STEPS} : context.budget,
+                context == null ? 0 : context.depth + 1);
     }
 
     Throwable workerFailure() { return threads.failure; }
@@ -1246,14 +1076,14 @@ public final class GuestVm implements Closeable {
         } else System.arraycopy(source, from, target, to, length);
     }
 
-    private static Object pop(ArrayList<Object> stack) {
+    static Object pop(ArrayList<Object> stack) {
         if (stack.isEmpty()) throw new VerifyError("Guest stack underflow");
         return stack.remove(stack.size() - 1);
     }
 
-    private static int integer(Object value) { return (Integer) value; }
+    static int integer(Object value) { return (Integer) value; }
 
-    private static int slots(Object value) {
+    static int slots(Object value) {
         return value instanceof Long || value instanceof Double ? 2 : 1;
     }
 
@@ -1268,7 +1098,7 @@ public final class GuestVm implements Closeable {
         return values;
     }
 
-    private static void stackOperation(int op, ArrayList<Object> stack) {
+    static void stackOperation(int op, ArrayList<Object> stack) {
         if (op == 87) {
             if (slots(pop(stack)) != 1) throw new VerifyError("Invalid pop");
             return;
@@ -1299,7 +1129,7 @@ public final class GuestVm implements Closeable {
         stack.addAll(top);
     }
 
-    private static Object primitiveArray(int type, int size) {
+    static Object primitiveArray(int type, int size) {
         switch (type) {
             case 4: return new boolean[size];
             case 5: return new char[size];
@@ -1313,7 +1143,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static Object arrayGet(int op, Object array, int index) {
+    static Object arrayGet(int op, Object array, int index) {
         if (array == null) throw new NullPointerException();
         switch (op) {
             case 46: return ((int[]) array)[index];
@@ -1329,7 +1159,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private void arraySet(int op, Object array, int index, Object value) throws IOException {
+    void arraySet(int op, Object array, int index, Object value) throws IOException {
         if (array == null) throw new NullPointerException();
         switch (op) {
             case 79: ((int[]) array)[index] = (Integer) value; break;
@@ -1356,7 +1186,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static long longBinary(int op, long a, long b) {
+    static long longBinary(int op, long a, long b) {
         switch (op) {
             case 97: return a + b;
             case 101: return a - b;
@@ -1373,7 +1203,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static float floatBinary(int op, float a, float b) {
+    static float floatBinary(int op, float a, float b) {
         switch (op) {
             case 98: return a + b;
             case 102: return a - b;
@@ -1384,7 +1214,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static double doubleBinary(int op, double a, double b) {
+    static double doubleBinary(int op, double a, double b) {
         switch (op) {
             case 99: return a + b;
             case 103: return a - b;
@@ -1395,7 +1225,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static Object convert(int op, Number value) {
+    static Object convert(int op, Number value) {
         switch (op) {
             case 133: case 140: case 143: return value.longValue();
             case 134: case 137: case 144: return value.floatValue();
@@ -1408,7 +1238,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static int switchTarget(byte[] code, int start, int pc, int op, int key) {
+    static int switchTarget(byte[] code, int start, int pc, int op, int key) {
         pc = (pc + 3) & ~3;
         int fallback = s4(code, pc);
         if (op == 170) {
@@ -1428,12 +1258,12 @@ public final class GuestVm implements Closeable {
         return start + fallback;
     }
 
-    private static int s4(byte[] bytes, int offset) {
+    static int s4(byte[] bytes, int offset) {
         return (u2(bytes, offset) << 16) | u2(bytes, offset + 2);
     }
 
 
-    private static int binary(int op, int a, int b) {
+    static int binary(int op, int a, int b) {
         switch (op) {
             case 96: return a + b;
             case 100: return a - b;
@@ -1450,7 +1280,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static boolean compare(int op, int a, int b) {
+    static boolean compare(int op, int a, int b) {
         switch (op) {
             case 0: return a == b;
             case 1: return a != b;
@@ -1462,7 +1292,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static int argumentCount(String descriptor) {
+    static int argumentCount(String descriptor) {
         int count = 0;
         for (int i = 1; descriptor.charAt(i) != ')'; i++) {
             char ch = descriptor.charAt(i);
@@ -1474,7 +1304,7 @@ public final class GuestVm implements Closeable {
         return count;
     }
 
-    private static int u2(byte[] bytes, int offset) {
+    static int u2(byte[] bytes, int offset) {
         return ((bytes[offset] & 255) << 8) | (bytes[offset + 1] & 255);
     }
 
@@ -1487,31 +1317,13 @@ public final class GuestVm implements Closeable {
         canvas = null;
         current = null;
         heldKeys.clear();
+        serialEvents.clear();
+        serialWakeup = null;
         classes.clear();
+        classStates.clear();
         strings.clear();
         classReferences.clear();
         jar.close();
-    }
-
-    private static final class Member {
-        final String owner, name, descriptor;
-        Member(String owner, String name, String descriptor) {
-            this.owner = owner; this.name = name; this.descriptor = descriptor;
-        }
-    }
-
-    private static final class MethodData {
-        int access, stack, locals;
-        byte[] code;
-        final List<ExceptionHandler> handlers = new ArrayList<>();
-    }
-
-    private static final class ExceptionHandler {
-        final int start, end, target;
-        final String type;
-        ExceptionHandler(int start, int end, int target, String type) {
-            this.start = start; this.end = end; this.target = target; this.type = type;
-        }
     }
 
     static final class VmLimit extends IllegalArgumentException {
@@ -1530,7 +1342,7 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private int handleException(MethodData method, int pc, ArrayList<Object> stack, Object value)
+    int handleException(MethodData method, int pc, ArrayList<Object> stack, Object value)
             throws IOException {
         for (ExceptionHandler handler : method.handlers) {
             if (pc >= handler.start && pc < handler.end &&
@@ -1543,7 +1355,7 @@ public final class GuestVm implements Closeable {
         return -1;
     }
 
-    private static Object multiArray(String descriptor, int[] lengths, int depth) {
+    static Object multiArray(String descriptor, int[] lengths, int depth) {
         int size = lengths[depth];
         if (descriptor.length() == 2) {
             int type = "ZCFDBSIJ".indexOf(descriptor.charAt(1));
@@ -1561,7 +1373,7 @@ public final class GuestVm implements Closeable {
         return array instanceof ReferenceArray ? ((ReferenceArray) array).values : (Object[]) array;
     }
 
-    private static final class ReferenceArray {
+    static final class ReferenceArray {
         final String descriptor, component;
         final Object[] values;
 
@@ -1572,127 +1384,13 @@ public final class GuestVm implements Closeable {
         }
     }
 
-    private static final class GuestObject {
+    static final class GuestObject {
         final ClassData type;
         final Map<FieldData, Object> values = Collections.synchronizedMap(new HashMap<FieldData, Object>());
         CoreHost.Ref host;
+        GameCanvasState gameCanvas;
         GuestObject(ClassData type) { this.type = type; }
     }
 
-    private static final class FieldData {
-        final ClassData owner;
-        final int access, constant;
-        final String descriptor;
-        FieldData(ClassData owner, int access, String descriptor, int constant) {
-            this.owner = owner;
-            this.access = access;
-            this.descriptor = descriptor;
-            this.constant = constant;
-        }
-        boolean isStatic() { return (access & 8) != 0; }
-    }
 
-    private static final class ClassData {
-        final Object[] pool;
-        final byte[] tags;
-        final String name, parent;
-        final String[] interfaces;
-        int initialization;
-        final Map<String, MethodData> methods = new HashMap<>();
-        final Map<String, FieldData> fields = new HashMap<>();
-        final Map<FieldData, Object> staticValues = Collections.synchronizedMap(new HashMap<FieldData, Object>());
-
-        ClassData(byte[] bytes) throws IOException {
-            DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes));
-            if (in.readInt() != 0xcafebabe) throw new ClassFormatError("Invalid magic");
-            in.readUnsignedShort(); in.readUnsignedShort();
-            int count = in.readUnsignedShort();
-            pool = new Object[count]; tags = new byte[count];
-            for (int i = 1; i < count; i++) {
-                int tag = in.readUnsignedByte(); tags[i] = (byte) tag;
-                switch (tag) {
-                    case 1: pool[i] = in.readUTF(); break;
-                    case 3: pool[i] = in.readInt(); break;
-                    case 4: pool[i] = in.readFloat(); break;
-                    case 5: pool[i] = in.readLong(); i++; break;
-                    case 6: pool[i] = in.readDouble(); i++; break;
-                    case 7: case 8: case 16: case 19: case 20:
-                        pool[i] = in.readUnsignedShort(); break;
-                    case 9: case 10: case 11: case 12: case 17: case 18:
-                        pool[i] = new int[]{in.readUnsignedShort(), in.readUnsignedShort()}; break;
-                    case 15: pool[i] = new int[]{in.readUnsignedByte(), in.readUnsignedShort()}; break;
-                    default: throw new ClassFormatError("Constant tag " + tag);
-                }
-            }
-            in.readUnsignedShort(); name = className(in.readUnsignedShort());
-            int superIndex = in.readUnsignedShort();
-            parent = superIndex == 0 ? null : className(superIndex);
-            interfaces = new String[in.readUnsignedShort()];
-            for (int i = 0; i < interfaces.length; i++) interfaces[i] = className(in.readUnsignedShort());
-            int fieldCount = in.readUnsignedShort();
-            for (int i = 0; i < fieldCount; i++) {
-                int access = in.readUnsignedShort();
-                String fieldName = utf(in.readUnsignedShort());
-                String descriptor = utf(in.readUnsignedShort());
-                int attrs = in.readUnsignedShort();
-                int constant = 0;
-                for (int j = 0; j < attrs; j++) {
-                    String attribute = utf(in.readUnsignedShort());
-                    int size = in.readInt();
-                    if ("ConstantValue".equals(attribute) && size == 2) constant = in.readUnsignedShort();
-                    else skip(in, size);
-                }
-                fields.put(fieldName + descriptor, new FieldData(this, access, descriptor, constant));
-            }
-            int methodCount = in.readUnsignedShort();
-            for (int i = 0; i < methodCount; i++) {
-                MethodData m = new MethodData();
-                m.access = in.readUnsignedShort();
-                String key = utf(in.readUnsignedShort()) + utf(in.readUnsignedShort());
-                int attrs = in.readUnsignedShort();
-                for (int j = 0; j < attrs; j++) {
-                    String attribute = utf(in.readUnsignedShort());
-                    int size = in.readInt();
-                    if (size < 0 || size > in.available()) throw new ClassFormatError("Invalid attribute size");
-                    if (!"Code".equals(attribute)) { skip(in, size); continue; }
-                    byte[] raw = new byte[size]; in.readFully(raw);
-                    DataInputStream c = new DataInputStream(new ByteArrayInputStream(raw));
-                    m.stack = c.readUnsignedShort(); m.locals = c.readUnsignedShort();
-                    int len = c.readInt();
-                    if (len <= 0 || len > 65535 || len > c.available()) throw new ClassFormatError("Invalid code length");
-                    m.code = new byte[len]; c.readFully(m.code);
-                    int handlers = c.readUnsignedShort();
-                    for (int h = 0; h < handlers; h++) {
-                        int start = c.readUnsignedShort(), end = c.readUnsignedShort();
-                        int target = c.readUnsignedShort(), type = c.readUnsignedShort();
-                        if (start >= end || end > len || target >= len)
-                            throw new ClassFormatError("Invalid exception handler");
-                        m.handlers.add(new ExceptionHandler(start, end, target,
-                                type == 0 ? null : className(type)));
-                    }
-                }
-                methods.put(key, m);
-            }
-        }
-
-        String utf(int index) { return (String) pool[index]; }
-        String className(int index) { return utf((Integer) pool[index]); }
-        Object constant(int index) { return tags[index] == 8 ? utf((Integer) pool[index]) : pool[index]; }
-
-        Member member(int index) {
-            int[] ref = (int[]) pool[index];
-            int[] nt = (int[]) pool[ref[1]];
-            return new Member(className(ref[0]), utf(nt[0]), utf(nt[1]));
-        }
-
-        private static void skipAttributes(DataInputStream in) throws IOException {
-            int n = in.readUnsignedShort();
-            for (int i = 0; i < n; i++) { in.readUnsignedShort(); skip(in, in.readInt()); }
-        }
-
-        private static void skip(DataInputStream in, int size) throws IOException {
-            if (size < 0 || size > in.available()) throw new EOFException("Invalid class attribute");
-            while (size > 0) size -= in.skipBytes(size);
-        }
-    }
 }

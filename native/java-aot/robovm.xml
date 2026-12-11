@@ -7,6 +7,9 @@
     <forceLinkClasses>
         <pattern>com.j2meplay.aot.AotFacade</pattern>
         <pattern>com.j2meplay.aot.AotApi</pattern>
+        <pattern>java.lang.String</pattern>
+        <pattern>java.lang.Character</pattern>
+        <pattern>java.lang.CharSequence</pattern>
     </forceLinkClasses>
     <resources>
         <resource>
