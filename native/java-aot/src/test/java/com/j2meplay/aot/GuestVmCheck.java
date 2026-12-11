@@ -14,7 +14,7 @@ public final class GuestVmCheck {
             if (!Integer.valueOf(42).equals(result)) throw new AssertionError("Atomic result: " + result);
             Object other = second.invokeStatic(second.entryClass(), "run", "()I");
             if (!result.equals(other)) throw new AssertionError("Second session");
-            for (String method : new String[]{"loaderProbe", "streamProbe", "outputProbe", "classResolutionProbe", "hostBridgeProbe", "objectDispatchProbe"}) {
+            for (String method : new String[]{"loaderProbe", "streamProbe", "outputProbe", "classResolutionProbe", "hostBridgeProbe", "objectDispatchProbe", "compatibilityProbe"}) {
                 checkNumber(first, method, "()I", 42);
                 checkNumber(second, method, "()I", 42);
             }

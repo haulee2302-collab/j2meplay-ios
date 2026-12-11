@@ -19,7 +19,7 @@ final class CoreHost {
             "java/lang/ClassCastException", "java/lang/ClassNotFoundException", "java/lang/NegativeArraySizeException",
             "java/lang/ArrayStoreException", "java/lang/InterruptedException",
             "java/lang/IllegalMonitorStateException", "java/lang/IllegalThreadStateException",
-            "java/lang/Thread", "java/lang/Runnable",
+            "java/lang/Thread", "java/lang/Runnable", "java/lang/ThreadLocal",
             "java/io/IOException", "java/io/EOFException", "java/io/UnsupportedEncodingException",
             "java/util/Vector", "java/util/Hashtable", "java/util/HashMap", "java/util/LinkedHashMap", "java/util/Map$Entry",
             "java/util/ArrayList", "java/util/HashSet", "java/util/LinkedHashSet", "java/util/Arrays", "java/util/List", "java/util/Collection",

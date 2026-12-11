@@ -226,12 +226,19 @@ final class BytecodeInterpreter {
                             result = execute(override, ref.name, ref.descriptor, instance, call, budget, depth + 1);
                         } else if (op != 183 && ref.owner.equals("java/lang/Object") && objectMethod(ref.name + ref.descriptor)) {
                             result = vm.virtualObjectMethod(ref.name + ref.descriptor, instance, call);
+                        } else if (ref.owner.startsWith("[") && "clone".equals(ref.name) &&
+                                "()Ljava/lang/Object;".equals(ref.descriptor)) {
+                            if (!vm.isInstance(instance, ref.owner)) throw new ClassCastException(ref.owner);
+                            result = cloneArray(instance);
                         } else if (instance == vm.display && DISPLAY.equals(ref.owner)) {
                             result = vm.invokeDisplay(ref, call);
                         } else if (instance instanceof MidpGraphics && GRAPHICS.equals(ref.owner)) {
                             result = ((MidpGraphics) instance).invoke(ref.name + ref.descriptor, call);
                         } else if (instance instanceof MidpImage && MidpImage.OWNER.equals(ref.owner)) {
                             result = ((MidpImage) instance).invoke(ref.name + ref.descriptor, call);
+                        } else if (instance instanceof GuestObject && vm.isInstance(instance, CANVAS) &&
+                                vm.isInstance(instance, ref.owner) && vm.displayableHostMethod(ref)) {
+                            result = vm.invokeCore(new Member("javax/microedition/lcdui/Displayable", ref.name, ref.descriptor), instance, call);
                         } else if (instance instanceof GuestObject && vm.isInstance(instance, CANVAS) &&
                                 (CANVAS.equals(ref.owner) || GAME_CANVAS.equals(ref.owner) ||
                                  (vm.canvasHostMethod(ref) && vm.isInstance(instance, ref.owner)))) {
@@ -385,6 +392,9 @@ final class BytecodeInterpreter {
             } catch (InterruptedException failure) {
                 pc = vm.handleException(method, start, stack, failure);
                 if (pc < 0) throw new GuestThrown(failure);
+            } catch (NoClassDefFoundError | IncompatibleClassChangeError failure) {
+                pc = vm.handleException(method, start, stack, failure);
+                if (pc < 0) throw failure;
             }
             if (pc < 0 || pc >= code.length) throw new VerifyError("Invalid guest program counter");
             if (stack.size() > method.stack) throw new VerifyError("Guest stack overflow");

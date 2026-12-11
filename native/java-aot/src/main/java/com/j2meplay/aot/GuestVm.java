@@ -88,6 +88,8 @@ public final class GuestVm implements Closeable {
         if (destroyed || current == null) return;
         GuestObject target = canvas;
         if (target == null) { if (down) ui.key(uiRef(current), current, code); repaint.set(true); return; }
+        if (target.host != null && target.host.value instanceof LcduiHost.State &&
+                ui.canvasCommand(uiRef(target), target, code, down)) { repaint.set(true); return; }
         String method = down ? (heldKeys.add(code) ? "keyPressed" : "keyRepeated") : "keyReleased";
         if (!down) heldKeys.remove(code);
         if (target.gameCanvas != null) {
@@ -122,6 +124,20 @@ public final class GuestVm implements Closeable {
         else if ("paint".equals(name)) {
             if (target.gameCanvas == null) throw new AbstractMethodError("Canvas.paint");
             graphics.copyRegion(target.gameCanvas.buffer, 0, 0, graphics.width, graphics.height);
+        }
+    }
+
+    boolean displayableHostMethod(Member ref) {
+        switch (ref.name + ref.descriptor) {
+            case "addCommand(Ljavax/microedition/lcdui/Command;)V":
+            case "removeCommand(Ljavax/microedition/lcdui/Command;)V":
+            case "setCommandListener(Ljavax/microedition/lcdui/CommandListener;)V":
+            case "setTitle(Ljava/lang/String;)V":
+            case "getTitle()Ljava/lang/String;":
+            case "setTicker(Ljavax/microedition/lcdui/Ticker;)V":
+            case "getTicker()Ljavax/microedition/lcdui/Ticker;":
+                return true;
+            default: return false;
         }
     }
 
@@ -607,6 +623,7 @@ public final class GuestVm implements Closeable {
         }
         if (ref.owner.equals("java/util/Arrays")) return arrayUtility(key, args);
         if (ref.owner.equals("java/lang/Thread")) return invokeThread(key, instance, args);
+        if (ref.owner.equals("java/lang/ThreadLocal")) return invokeThreadLocal(key, instance, args);
         if (ref.owner.equals("java/lang/Object") && (key.startsWith("wait(") ||
                 key.equals("notify()V") || key.equals("notifyAll()V"))) {
             GuestThreads.Monitor monitor = threads.monitor(instance);
@@ -1003,6 +1020,32 @@ public final class GuestVm implements Closeable {
         return (GuestThreads.State) host.value;
     }
 
+    private Object invokeThreadLocal(String key, Object reference, Object[] args) throws IOException {
+        if (key.equals("<init>()V")) return null;
+        if (key.equals("initialValue()Ljava/lang/Object;")) return null;
+        Map<Object, Object> values = threads.current().localValues;
+        switch (key) {
+            case "get()Ljava/lang/Object;":
+                if (!values.containsKey(reference)) {
+                    Object value = null;
+                    if (reference instanceof GuestObject) {
+                        GuestObject guest = (GuestObject) reference;
+                        ClassData override = virtualOverride(guest, "initialValue()Ljava/lang/Object;");
+                        if (override != null) {
+                            ExecutionContext context = streamContext.get();
+                            value = execute(override, "initialValue", "()Ljava/lang/Object;", guest,
+                                    new Object[0], context.budget, context.depth + 1);
+                        }
+                    }
+                    values.put(reference, value);
+                }
+                return values.get(reference);
+            case "set(Ljava/lang/Object;)V": values.put(reference, args[0]); return null;
+            case "remove()V": values.remove(reference); return null;
+            default: throw new NoSuchMethodError("ThreadLocal." + key);
+        }
+    }
+
     private Object invokeThread(String key, Object reference, Object[] args) throws IOException, InterruptedException {
         switch (key) {
             case "currentThread()Ljava/lang/Thread;": return threads.current().reference;
@@ -1066,6 +1109,19 @@ public final class GuestVm implements Closeable {
     }
 
     Throwable workerFailure() { return threads.failure; }
+
+    static Object cloneArray(Object source) {
+        if (source instanceof ReferenceArray) {
+            ReferenceArray array = (ReferenceArray) source;
+            ReferenceArray clone = new ReferenceArray(array.descriptor, arrayLength(array.values.length));
+            System.arraycopy(array.values, 0, clone.values, 0, array.values.length);
+            return clone;
+        }
+        int length = arrayLength(java.lang.reflect.Array.getLength(source));
+        Object clone = java.lang.reflect.Array.newInstance(source.getClass().getComponentType(), length);
+        System.arraycopy(source, 0, clone, 0, length);
+        return clone;
+    }
 
     private void copyArray(Object source, int from, Object target, int to, int length) throws IOException {
         if (source == null || target == null) throw new NullPointerException();

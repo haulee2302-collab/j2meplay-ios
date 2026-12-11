@@ -37,10 +37,10 @@ final class GuestSession {
         });
     }
 
-    String status() {
+    synchronized String status() {
         GuestVm current = vm;
         Throwable failure = current == null ? null : current.workerFailure();
-        if (failure != null && !stopped) status = "error:" + failure;
+        if (failure != null) fail(failure);
         return status;
     }
     byte[] takeFrame() { return frame.getAndSet(null); }
@@ -121,17 +121,23 @@ final class GuestSession {
                     work.run();
                     updateStatus();
                 } catch (Exception | LinkageError | StackOverflowError failure) {
-                    status = "error:" + failure;
+                    fail(failure);
                 }
             });
             return true;
         } catch (java.util.concurrent.RejectedExecutionException failure) {
-            status = "error:Guest input queue is full";
+            fail(new IllegalStateException("Guest input queue is full"));
             return false;
         }
     }
 
-    private void updateStatus() {
+    private synchronized void fail(Throwable failure) {
+        if (stopped || status.startsWith("error:") || "ended".equals(status)) return;
+        status = "error:" + failure;
+        failure.printStackTrace();
+    }
+
+    private synchronized void updateStatus() {
         if (vm != null && !status.startsWith("error:")) {
             status = vm.isDestroyed() ? "ended" : "running";
         }

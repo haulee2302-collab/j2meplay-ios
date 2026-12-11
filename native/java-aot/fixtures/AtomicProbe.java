@@ -51,6 +51,39 @@ public final class AtomicProbe extends MIDlet {
         if (unconditional) lifecycle += 100;
         notifyDestroyed();
     }
+    public static int compatibilityProbe() throws Exception {
+        final ThreadLocal<String> local = new ThreadLocal<String>() {
+            @Override protected String initialValue() { return "initial"; }
+        };
+        if (!"initial".equals(local.get())) return -1;
+        local.set("main");
+        final int[] result = new int[1];
+        Thread worker = new Thread(new Runnable() {
+            public void run() {
+                if ("initial".equals(local.get())) {
+                    local.set("worker");
+                    if ("worker".equals(local.get())) result[0] = 1;
+                }
+            }
+        });
+        worker.start();
+        worker.join();
+        if (result[0] != 1 || !"main".equals(local.get())) return -2;
+        local.remove();
+        if (!"initial".equals(local.get())) return -3;
+        byte[] bytes = { 1, 2 };
+        byte[] copy = bytes.clone();
+        copy[0] = 9;
+        if (bytes[0] != 1 || copy[1] != 2) return -4;
+        String[] strings = { "a" };
+        String[] stringsCopy = strings.clone();
+        stringsCopy[0] = "b";
+        if (!"a".equals(strings[0])) return -5;
+        try { new java.io.File("optional"); return -6; }
+        catch (NoClassDefFoundError expected) {}
+        return 42;
+    }
+
     public static int localeReaderProbe() throws java.io.IOException {
         java.io.ByteArrayInputStream input = new java.io.ByteArrayInputStream(new byte[]{65, 66, 10});
         java.io.BufferedReader reader = new java.io.BufferedReader(

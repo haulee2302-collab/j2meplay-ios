@@ -209,6 +209,14 @@ final class LcduiHost {
     private void command(State s,Object display,Object c) throws IOException {
         if (c!=null && s.listener!=null) callback.call(s.listener,"commandAction","(Ljavax/microedition/lcdui/Command;Ljavax/microedition/lcdui/Displayable;)V",c,display);
     }
+    boolean canvasCommand(State s, Object display, int code, boolean down) throws IOException {
+        if ((code != -6 && code != -7) || s.listener == null || s.commands.isEmpty()) return false;
+        if (down) {
+            List<Object> c = commands(s);
+            command(s, display, c.get(code == -6 ? 0 : c.size() - 1));
+        }
+        return true;
+    }
     void key(State s,Object display,int code) throws IOException {
         List<Object> c=commands(s);
         if (code==-6 || code==-7) { if (!c.isEmpty()) command(s,display,c.get(code==-6?0:c.size()-1)); return; }

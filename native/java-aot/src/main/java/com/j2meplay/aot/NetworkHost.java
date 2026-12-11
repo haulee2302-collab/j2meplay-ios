@@ -8,6 +8,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 /** MIDP generic connection framework. Connections belong to a single guest. */
 final class NetworkHost implements Closeable {
     private static final String P = "javax/microedition/io/";
+    private static final String JAVA_SOCKET = "java/net/Socket";
     private static final Set<String> TYPES = new HashSet<>(Arrays.asList("Connector", "Connection",
             "InputConnection", "OutputConnection", "StreamConnection", "ContentConnection",
             "SocketConnection", "HttpConnection", "HttpsConnection", "ConnectionNotFoundException"));
@@ -23,9 +24,10 @@ final class NetworkHost implements Closeable {
     private final ProxyRoute route;
     NetworkHost() { this(null); }
     NetworkHost(ProxyRoute route) { this.route = route; }
-    static boolean supports(String type) { return type != null && type.startsWith(P) && TYPES.contains(type.substring(P.length())); }
+    static boolean supports(String type) { return JAVA_SOCKET.equals(type) || (type != null && type.startsWith(P) && TYPES.contains(type.substring(P.length()))); }
     static boolean assignable(String source, String target) {
         if (source.equals(target)) return true;
+        if (JAVA_SOCKET.equals(source) || JAVA_SOCKET.equals(target)) return false;
         if (source.equals(P + "ConnectionNotFoundException"))
             return target.equals("java/io/IOException") || target.equals("java/lang/Exception") || target.equals("java/lang/Throwable");
         if (!supports(target)) return false;
@@ -91,22 +93,8 @@ final class NetworkHost implements Closeable {
         try { uri = URI.create(address); } catch (IllegalArgumentException e) { throw new IOException("Invalid connection URL", e); }
         String scheme = uri.getScheme();
         if ("socket".equalsIgnoreCase(scheme)) {
-            diagnostics.offer("TCP connect started");
             if (uri.getHost() == null || uri.getPort() < 1 || uri.getPort() > 65535) throw new IOException("Invalid socket address");
-            Socket socket = new Socket(Proxy.NO_PROXY);
-            Link link = new Link(socket, null); link.targetHost = uri.getHost(); link.targetPort = uri.getPort();
-            track(link);
-            try {
-                if (route == null) socket.connect(new InetSocketAddress(uri.getHost(), uri.getPort()), 10000);
-                else route.tunnel(socket, uri.getHost(), uri.getPort(), 10000, 15000);
-                socket.setSoTimeout(15000);
-                diagnostics.offer("TCP connected");
-                return new CoreHost.Ref(P + "SocketConnection", link);
-            } catch (IOException | RuntimeException e) {
-                diagnostics.offer("TCP failed: " + e.getClass().getSimpleName());
-                release(link);
-                throw e;
-            }
+            return new CoreHost.Ref(P + "SocketConnection", connectSocket(uri.getHost(), uri.getPort()));
         }
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
             boolean plainHttp = "http".equalsIgnoreCase(scheme);
@@ -128,7 +116,39 @@ final class NetworkHost implements Closeable {
         }
         throw new GuestVm.GuestThrown(new CoreHost.Ref(P + "ConnectionNotFoundException", address));
     }
+    private Link connectSocket(String host, int port) throws IOException {
+        diagnostics.offer("TCP connect started");
+        Socket socket = new Socket(Proxy.NO_PROXY);
+        Link link = new Link(socket, null);
+        link.targetHost = host;
+        link.targetPort = port;
+        track(link);
+        try {
+            if (route == null) socket.connect(new InetSocketAddress(host, port), 10000);
+            else route.tunnel(socket, host, port, 10000, 15000);
+            socket.setSoTimeout(15000);
+            diagnostics.offer("TCP connected");
+            return link;
+        } catch (IOException | RuntimeException failure) {
+            diagnostics.offer("TCP failed: " + failure.getClass().getSimpleName());
+            release(link);
+            throw failure;
+        }
+    }
     Object invoke(String owner, String key, Object receiver, Object[] a) throws IOException {
+        if (JAVA_SOCKET.equals(owner)) {
+            if ("<init>(Ljava/lang/String;I)V".equals(key)) {
+                ((CoreHost.Ref)receiver).value = connectSocket(CoreHost.string(a[0]), (Integer)a[1]);
+                return null;
+            }
+            Link link = (Link)CoreHost.value(receiver);
+            switch (key) {
+                case "getInputStream()Ljava/io/InputStream;": return new CoreHost.Ref("java/io/InputStream", link.input());
+                case "getOutputStream()Ljava/io/OutputStream;": return new CoreHost.Ref("java/io/OutputStream", link.output());
+                case "close()V": release(link); return null;
+                default: throw new NoSuchMethodError(owner + "." + key);
+            }
+        }
         if (owner.equals(P + "ConnectionNotFoundException")) {
             if (key.startsWith("<init>")) { ((CoreHost.Ref)receiver).value = a.length == 0 ? null : CoreHost.string(a[0]); return null; }
         }

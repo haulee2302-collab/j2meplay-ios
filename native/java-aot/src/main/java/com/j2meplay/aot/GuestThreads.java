@@ -11,6 +11,7 @@ final class GuestThreads {
     interface Task { void run(Object receiver) throws IOException; }
     static final class State {
         final Object reference;
+        final Map<Object, Object> localValues = new WeakHashMap<>();
         Object target;
         volatile Thread thread;
         boolean started, daemon;
@@ -84,9 +85,12 @@ final class GuestThreads {
             try {
                 runner.run(state.reference);
             } catch (Exception | LinkageError | StackOverflowError error) {
-                if (!stopped) failure = error;
+                synchronized (GuestThreads.this) {
+                    if (!stopped && failure == null) failure = error;
+                }
             } finally {
                 synchronized (GuestThreads.this) { workers.remove(state); }
+                state.localValues.clear();
                 current.remove();
             }
         }, state.name);
