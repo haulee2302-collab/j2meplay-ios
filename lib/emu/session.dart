@@ -140,6 +140,7 @@ class EmuSession extends ChangeNotifier {
       m.onScreen = () { if (_showLocal) notifyListeners(); };
       _closeNet = installNet(m, inst.proxy);
       m.onFrame = _publish;
+      m.hasFrameConsumer = () => _showLocal || _showPip;
       await _rmsWrites[_rmsKey];
       final rms = await RmsMigration.load(await _rmsFile());
       if (!_stopped) m.rmsImport(rms);

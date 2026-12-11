@@ -58,11 +58,33 @@ Future<void> main() async {
         throw StateError('MIDP screen is not BGRA');
       }
     }
+    final canvas = JObject(vm.loadClass('javax/microedition/lcdui/game/GameCanvas'));
+    final flush = vm.findMethod(canvas.cls, 'flushGraphics()V')!;
+    final flushRegion = vm.findMethod(canvas.cls, 'flushGraphics(IIII)V')!;
+    canvas.native = Surface(midp.width, midp.height, fill: 0xff000001);
+    final buffer = canvas.native as Surface;
+    final beforeHidden = screen.px[0];
+    var viewing = false;
+    midp.hasFrameConsumer = () => viewing;
+    vm.callSync(flush, [canvas]);
+    buffer.px[0] = 0xff000002;
+    vm.callSync(flushRegion, [canvas, 0, 0, 1, 1]);
+    if (screen.px[0] != beforeHidden) throw StateError('Hidden flush copied pixels');
+    if (midp.screen.px[0] != 0xff000002) throw StateError('Resume lost latest hidden flush');
+    buffer.px[0] = 0xff000003;
+    if (midp.screen.px[0] != 0xff000002) throw StateError('Screen aliased the guest buffer');
+    vm.callSync(flush, [canvas]);
+    viewing = true;
+    buffer.px[0] = 0xff000004;
+    vm.callSync(flush, [canvas]);
+    if (screen.px[0] != 0xff000004 || midp.screen.px[0] != 0xff000004) {
+      throw StateError('Visible flush lost or overwritten by deferred pixels');
+    }
     final conn = NetConn('http://localhost/')..isHttp = true;
     conn.close();
     await conn.runHttp(null);
     if (!conn.closed || !conn.httpDone) throw StateError('Closed HTTP restarted');
-    print('MIDP image copy-on-write and HTTP cancellation passed');
+    print('MIDP image copy-on-write, GameCanvas flushes and HTTP cancellation passed');
   } finally {
     closeNet();
     midp.destroy();

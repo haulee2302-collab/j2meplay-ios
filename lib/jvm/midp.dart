@@ -80,7 +80,17 @@ class _RsEnum {
 class Midp {
   final Vm vm;
   final int width, height;
-  late Surface screen = Surface(width, height);
+  late final Surface _screen = Surface(width, height);
+  Surface? _deferredGameCanvas;
+
+  Surface get screen {
+    final deferred = _deferredGameCanvas;
+    if (deferred != null) {
+      _screen.px.setAll(0, deferred.px);
+      _deferredGameCanvas = null;
+    }
+    return _screen;
+  }
   final Map<String, String> attrs;
   GlyphSet? Function(int px, bool bold)? glyphProvider;
 
@@ -92,6 +102,7 @@ class Midp {
   void Function(String)? onPlatformRequest;
   void Function()? onExit;
   void Function()? onFrame;
+  bool Function()? hasFrameConsumer;
   final List<JObject> serial = [];
   JObject? form; // Form/List/TextBox/Alert đang hiển thị
   void Function()? onScreen;
@@ -324,6 +335,8 @@ class Midp {
     _alertT = null;
     onScreen = null;
     onFrame = null;
+    hasFrameConsumer = null;
+    _deferredGameCanvas = null;
     onExit = null;
     onRmsChanged = null;
   }
@@ -704,8 +717,14 @@ class Midp {
     vm.reg(GC, 'getGraphics', '()Ljavax/microedition/lcdui/Graphics;', (v, t, a) =>
         v.box(GR, _G(Gfx(gcBuf(a[0])))));
     void flush(dynamic o) {
-      final b = gcBuf(o);
-      screen.px.setAll(0, b.px);
+      final buffer = gcBuf(o);
+      if (hasFrameConsumer?.call() == false) {
+        // Coalesce hidden flushes until a viewer or Canvas paint reads the screen.
+        _deferredGameCanvas = buffer;
+      } else {
+        _deferredGameCanvas = null;
+        _screen.px.setAll(0, buffer.px);
+      }
       dirty = true;
     }
     vm.reg(GC, 'flushGraphics', '()V', (v, t, a) { flush(a[0]); return null; });
