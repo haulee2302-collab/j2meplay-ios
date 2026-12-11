@@ -95,9 +95,11 @@ final class NetworkHost implements Closeable {
             } catch (IOException | RuntimeException e) { release(link); throw e; }
         }
         if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-            HttpURLConnection http = route == null ? (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY)
-                    : new ProxiedHttp(uri.toURL(), route);
+            boolean plainHttp = "http".equalsIgnoreCase(scheme);
+            HttpURLConnection http = plainHttp || route != null ? new ProxiedHttp(uri.toURL(), route)
+                    : (HttpURLConnection) uri.toURL().openConnection(Proxy.NO_PROXY);
             http.setConnectTimeout(10000); http.setReadTimeout(15000);
+            http.setRequestProperty("Accept-Encoding", "identity");
             http.setInstanceFollowRedirects(false);
             Link link = new Link(null, http); track(link);
             return new CoreHost.Ref(P + ("https".equalsIgnoreCase(scheme) ? "HttpsConnection" : "HttpConnection"), link);
