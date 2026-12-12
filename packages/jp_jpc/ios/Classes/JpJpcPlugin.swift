@@ -124,6 +124,19 @@ private let finishLocal: @convention(c) (UnsafeRawPointer, Int32) -> Void = {
 }
 
 #if JP_MINIJVM
+private let nativeAcquire: @convention(c) (UnsafeRawPointer?, Int32) -> UnsafeMutablePointer<UInt8>? = {
+    guard let handle = $0 else { return nil }
+    return acquireLocal(handle, $1)?.assumingMemoryBound(to: UInt8.self)
+}
+private let nativeStride: @convention(c) (UnsafeRawPointer?) -> Int = {
+    guard let handle = $0 else { return 0 }
+    return localStride(handle)
+}
+private let nativeFinish: @convention(c) (UnsafeRawPointer?, Int32) -> Void = {
+    guard let handle = $0 else { return }
+    finishLocal(handle, $1)
+}
+
 private final class NativeMidlet {
     let id: Int64
     let texture: LocalTexture
@@ -1257,8 +1270,8 @@ private extension JpJpcPlugin {
                     jp_ios_session_run(resources, jar, save, Int32(clamping: fps), sound ? 1 : 0,
                         JpIosTexture(
                             handle: UnsafeRawPointer(Unmanaged.passUnretained(midlet.texture).toOpaque()),
-                            width: width, height: height, acquire: acquireLocal,
-                            stride: localStride, finish: finishLocal))
+                            width: width, height: height, acquire: nativeAcquire,
+                            stride: nativeStride, finish: nativeFinish))
                 }
                 DispatchQueue.main.async { [self, midlet] in
                     midlet.finished = code
