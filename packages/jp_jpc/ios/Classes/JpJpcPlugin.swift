@@ -179,7 +179,11 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
             startNative(call.arguments, result: result)
         case "nativeStatus":
             guard let midlet = nativeSession(call.arguments) else { result(nil); return }
-            result(midlet.finished.map { Int($0) + 2 } ?? (midlet.texture.hasPixels ? 1 : 0))
+            if let exitCode = midlet.finished {
+                result(["exit": Int(exitCode)])
+            } else {
+                result(["frame": midlet.texture.hasPixels])
+            }
         case "nativePixels":
             result(nativeSession(call.arguments)?.texture.snapshot())
         case "nativeVisible":
