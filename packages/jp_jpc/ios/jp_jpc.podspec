@@ -12,5 +12,13 @@ Pod::Spec.new do |s|
   s.dependency 'Flutter'
   s.frameworks = 'Metal', 'CoreVideo', 'CoreText', 'CoreGraphics', 'UIKit'
   s.platform = :ios, '12.0'
+  if File.file?(File.join(__dir__, 'MiniJvm/libj2meplay_minijvm.a'))
+    s.source_files = 'Classes/**/*.{swift,h,m}', 'MiniJvm/IosSession.h'
+    s.public_header_files = 'Classes/**/*.h', 'MiniJvm/IosSession.h'
+    s.vendored_libraries = 'MiniJvm/*.a'
+    s.resource_bundles = { 'jp_minijvm' => ['MiniJvm/resources/*'] }
+    s.frameworks = 'Metal', 'CoreVideo', 'CoreText', 'CoreGraphics', 'UIKit', 'ImageIO', 'CoreHaptics', 'AVFoundation'
+    s.pod_target_xcconfig = { 'SWIFT_ACTIVE_COMPILATION_CONDITIONS' => '$(inherited) JP_MINIJVM' }
+  end
   s.swift_version = '5.0'
 end

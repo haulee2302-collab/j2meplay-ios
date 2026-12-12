@@ -1,0 +1,7 @@
+Manifest-Version: 1.0
+MIDlet-Name: Lifecycle Check
+MIDlet-Version: 1.0
+MIDlet-Vendor: J2ME Play
+MIDlet-1: Lifecycle Check, , LifecycleCheck
+MicroEdition-Profile: MIDP-2.0
+MicroEdition-Configuration: CLDC-1.1

@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -201,6 +200,10 @@ class EmuSession extends ChangeNotifier {
   }
 
   void _releaseFrame() {
+    if (_nativeId != null) {
+      _syncNativeView();
+      return;
+    }
     _textureEpoch++;
     final id = _texture?.id;
     if (id != null && !_stopped) {
@@ -217,7 +220,13 @@ class EmuSession extends ChangeNotifier {
     if (id != null) unawaited(_closeTexture(id));
   }
   bool get stopped => _stopped;
-  late final EmuKeys keys = EmuKeys((k, ph) => midp?.key(k, ph), typeChar);
+  late final EmuKeys keys = EmuKeys((key, phase) {
+    if (_nativeId != null) {
+      _nativeKey(Midp.keyCodeOf(key), phase);
+    } else {
+      midp?.key(key, phase);
+    }
+  }, typeChar);
   EmuSession(this.inst);
 
   void _set(String s, {bool err = false}) {
@@ -254,6 +263,113 @@ class EmuSession extends ChangeNotifier {
     }));
   }
 
+  static const _nativeEnabled = bool.fromEnvironment('J2MEPLAY_MINIJVM');
+  static final Map<String, Future<void>> _nativeDrain = {};
+  int? _nativeId;
+  Timer? _nativeTimer;
+  bool _nativePolling = false;
+  bool? _nativeVisible;
+  final Set<int> _nativeHeld = {};
+
+  Future<bool> _startNative(File jar) async {
+    if (!_nativeEnabled || !Platform.isIOS || inst.proxy != null) return false;
+    await _nativeDrain[inst.id];
+    if (_stopped) return true;
+    final data = await EmuStore.nativeJarData(inst);
+    if (_stopped) return true;
+    final id = await _textureChannel.invokeMethod<int>('startNative', {
+      'jar': jar.path, 'save': data.path, 'width': inst.width,
+      'height': inst.height, 'fps': inst.fps, 'sound': inst.sound,
+    });
+    if (id == null) return false;
+    if (_stopped) {
+      await _textureChannel.invokeMethod<void>('stopNative', id);
+      return true;
+    }
+    _nativeId = id;
+    _set('Đang khởi động bằng miniJVM…');
+    _syncNativeView();
+    _scheduleNativePoll();
+    return true;
+  }
+
+  void _nativeCall(String method, Object argument) {
+    unawaited(_textureChannel.invokeMethod<void>(method, argument)
+        .catchError((Object error) => _log('miniJVM: $error')));
+  }
+
+  void _syncNativeView() {
+    final id = _nativeId;
+    if (id == null) return;
+    final visible = _showLocal || _showPip;
+    if (visible != _nativeVisible) {
+      _nativeVisible = visible;
+      _nativeCall('nativeVisible', [id, visible ? 1 : 0]);
+    }
+    frame.value = ready && _showLocal ? id : null;
+  }
+
+  void _scheduleNativePoll() {
+    if (_stopped || _nativeId == null || _nativePolling) return;
+    _nativeTimer?.cancel();
+    final interval = _showPip ? 67 : (ready ? 400 : 100);
+    _nativeTimer = Timer(Duration(milliseconds: interval), _pollNative);
+  }
+
+  Future<void> _pollNative() async {
+    final id = _nativeId;
+    if (id == null || _stopped) return;
+    _nativePolling = true;
+    try {
+      final state = await _textureChannel.invokeMapMethod<String, Object?>('nativeStatus', id);
+      if (_nativeId != id || _stopped) return;
+      final exit = state?['exit'];
+      if (exit != null || state == null) {
+        final normal = exit == 0 && ready;
+        _finish(normal ? 'Game đã thoát' : 'Không chạy được game bằng miniJVM ($exit)', err: !normal);
+        return;
+      }
+      if (!ready && state['frame'] == true) {
+        ready = true;
+        _set('Đang chạy bằng miniJVM');
+      }
+      _syncNativeView();
+      if (_showPip && Pip.canSend) await primePip();
+    } catch (error) {
+      if (!_stopped) _finish('Lỗi miniJVM: $error', err: true);
+    } finally {
+      _nativePolling = false;
+      _scheduleNativePoll();
+    }
+  }
+
+  void _nativeKey(int code, String phase) {
+    final id = _nativeId;
+    if (id == null || code == 0 || _stopped) return;
+    if (phase == 'press') {
+      _nativeCall('nativeInput', [id, 3, code, 0]);
+      _nativeCall('nativeInput', [id, 4, code, 0]);
+    } else if (phase == 'down') {
+      _nativeCall('nativeInput', [id, _nativeHeld.add(code) ? 3 : 5, code, 0]);
+    } else if (phase == 'up') {
+      _nativeHeld.remove(code);
+      _nativeCall('nativeInput', [id, 4, code, 0]);
+    }
+  }
+
+  void _closeNative() {
+    _nativeTimer?.cancel();
+    final id = _nativeId;
+    _nativeId = null;
+    if (id == null) return;
+    final close = _textureChannel.invokeMethod<void>('stopNative', id)
+        .catchError((Object error) => _log('miniJVM: $error'));
+    _nativeDrain[inst.id] = close;
+    unawaited(close.whenComplete(() {
+      if (identical(_nativeDrain[inst.id], close)) _nativeDrain.remove(inst.id);
+    }));
+  }
+
   Future<void> start() async {
     try {
       await EmuRuntime._clears[inst.id];
@@ -266,7 +382,20 @@ class EmuSession extends ChangeNotifier {
         _finish('Chưa chọn file JAR. Hãy mở Kho JAR để chọn game.', err: true);
         return;
       }
-      final Uint8List bytes = await (await EmuStore.jarFile(jar.first.id)).readAsBytes();
+      final jarFile = await EmuStore.jarFile(jar.first.id);
+      if (_stopped) return;
+      final starting = _startNative(jarFile);
+      final nativeStarted = starting.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+      EmuRuntime._nativeStarts[inst.id] = nativeStarted;
+      try {
+        if (await starting) return;
+      } finally {
+        if (identical(EmuRuntime._nativeStarts[inst.id], nativeStarted)) {
+          EmuRuntime._nativeStarts.remove(inst.id);
+        }
+      }
+      if (_stopped) return;
+      final Uint8List bytes = await jarFile.readAsBytes();
       if (_stopped) return;
       await Glyphs.build();
       if (_stopped) return;
@@ -290,6 +419,14 @@ class EmuSession extends ChangeNotifier {
       m.onScreen = () { if (_showLocal) notifyListeners(); };
       _closeNet = installNet(m, inst.proxy);
       m.onFrame = _publish;
+      m.onPaintFailed = () {
+        _pendingFrame = false;
+        _pendingPip = false;
+        final texture = _texture;
+        if (texture != null && frame.value == texture.id) {
+          m.useNativeScreen(texture.readInto);
+        }
+      };
       m.drawCanvasDirect = (draw) {
         final texture = _texture;
         if (texture == null || !_showLocal || _showPip || _busy ||
@@ -307,11 +444,15 @@ class EmuSession extends ChangeNotifier {
       m.presentGameCanvas = (surface) {
         final texture = _texture;
         if (texture == null || !_showLocal || _showPip || _busy ||
-            !_canPresent || m.form != null) return false;
+            !_canPresent || m.form != null) {
+          return false;
+        }
         final px = surface.px;
         try {
           if (!texture.upload(px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes),
-              m.width * 4, m.height)) return false;
+              m.width * 4, m.height)) {
+            return false;
+          }
           m.useNativeScreen(texture.readInto);
           _pendingFrame = false;
           _didPresent(texture.id);
@@ -403,7 +544,7 @@ class EmuSession extends ChangeNotifier {
 
   void _publish({bool pipOnly = false}) {
     final m = midp;
-    if (m == null || (!_showLocal && !_showPip)) {
+    if (m == null || !m.hasCompleteScreen || (!_showLocal && !_showPip)) {
       _pendingFrame = false;
       _pendingPip = false;
       return;
@@ -447,6 +588,7 @@ class EmuSession extends ChangeNotifier {
           return;
         }
         texture = _texture = _LocalTexture(info);
+        if (!m.hasCompleteScreen) return;
         // Re-read the framebuffer after asynchronous texture creation.
         final px = m.screen.px;
         bytes = px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes);
@@ -480,8 +622,17 @@ class EmuSession extends ChangeNotifier {
   }
 
   Future<void> primePip() async {
+    final id = _nativeId;
+    if (id != null) {
+      _syncNativeView();
+      final pixels = await _textureChannel.invokeMethod<Uint8List>('nativePixels', id);
+      if (pixels == null || _nativeId != id) throw StateError('Chưa có hình miniJVM');
+      await Pip.send(inst.id, pixels, inst.width, inst.height, bgra: true);
+      _scheduleNativePoll();
+      return;
+    }
     final m = midp;
-    if (m == null || _stopped) return;
+    if (m == null || _stopped || !m.hasCompleteScreen) return;
     final pixels = m.screen.px;
     await Pip.send(inst.id, Uint8List.fromList(
       pixels.buffer.asUint8List(pixels.offsetInBytes, pixels.lengthInBytes),
@@ -489,6 +640,10 @@ class EmuSession extends ChangeNotifier {
   }
 
   void resume() {
+    if (_nativeId != null) {
+      _syncNativeView();
+      return;
+    }
     if (!_showLocal && !_showPip) return;
     if (_showLocal) {
       _textureFailed = false;
@@ -503,16 +658,25 @@ class EmuSession extends ChangeNotifier {
   }
 
   void pointer(String phase, int x, int y) {
+    final id = _nativeId;
+    if (id != null) {
+      _nativeCall('nativeInput', [id, phase == 'down' ? 0 : (phase == 'up' ? 2 : 1), x, y]);
+      return;
+    }
     midp?.pointer(phase, x, y);
   }
 
   void typeChar(String ch) {
+    if (_nativeId != null) {
+      if (ch.isNotEmpty) _nativeKey(ch.codeUnitAt(0), 'press');
+      return;
+    }
     midp?.typeChar(ch);
   }
 
   Future<void> saveShot() async {
     final m = midp;
-    if (frame.value == null || m == null) return;
+    if (frame.value == null || m == null || !m.hasCompleteScreen) return;
     try {
       final px = m.screen.px;
       final bytes = Uint8List.fromList(px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes));
@@ -538,6 +702,7 @@ class EmuSession extends ChangeNotifier {
     if (_stopped) return;
     _stopped = true;
     unawaited(Pip.release(inst.id));
+    _closeNative();
     _timer?.cancel();
     _timer = null;
     _closeNet?.call();
@@ -566,11 +731,14 @@ class EmuRuntime {
   static final Map<String, EmuSession> sessions = {};
   static final ValueNotifier<int> changed = ValueNotifier(0);
   static final Map<String, Future<void>> _clears = {};
+  static final Map<String, Future<void>> _nativeStarts = {};
 
   static Future<void> clearData(LocalInstance inst) => _clears.putIfAbsent(inst.id, () {
     return Future<void>.microtask(() async {
       close(inst.id);
       try {
+        await _nativeStarts[inst.id];
+        await EmuSession._nativeDrain[inst.id];
         await EmuSession._rmsLoads[inst.id];
         await EmuSession._rmsWrites['${inst.id}/${inst.jarId}'];
         await EmuSession._shotWrites[inst.id];

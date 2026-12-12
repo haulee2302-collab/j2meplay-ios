@@ -93,6 +93,9 @@ class Midp {
   late final Surface _screen = Surface(width, height);
   Surface? _deferredGameCanvas;
   Surface? _paintingScreen;
+  bool _paintFailed = false;
+  bool get hasCompleteScreen => !_paintFailed;
+  void Function()? onPaintFailed;
   void Function(Surface)? _readNativeScreen;
   bool? Function(void Function(Surface))? drawCanvasDirect;
   bool Function(Surface)? presentGameCanvas;
@@ -276,12 +279,15 @@ class Midp {
   void _paintNow() {
     final c = canvas;
     if (c == null) return;
+    const paintKey = 'paint(Ljavax/microedition/lcdui/Graphics;)V';
+    final paint = _m(c, paintKey);
+    if (paint == null) return;
     void draw(Surface surface) {
       final previous = _paintingScreen;
       _paintingScreen = surface;
       try {
         final go = vm.box('javax/microedition/lcdui/Graphics', _G(Gfx(surface)));
-        _call(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V', [go]);
+        vm.callUi(paint, [c, go]);
       } finally {
         _paintingScreen = previous;
       }
@@ -292,9 +298,19 @@ class Midp {
       draw(active);
       return;
     }
-    final direct = drawCanvasDirect?.call(draw);
-    if (direct == null) draw(screen);
-    dirty = direct != true;
+    try {
+      final direct = drawCanvasDirect?.call(draw);
+      if (direct == null) draw(screen);
+      _paintFailed = false;
+      dirty = direct != true;
+    } on JavaThrow catch (error) {
+      // A guest can clear the screen before a HUD drawing operation throws.
+      // Never publish that incomplete frame or retry a queued upload of it.
+      _paintFailed = true;
+      dirty = false;
+      onPaintFailed?.call();
+      vm.onLog?.call('Lỗi trong $paintKey: ${vm.jtoString(error.obj)}');
+    }
   }
 
   static int keyCodeOf(String k) {
@@ -396,6 +412,7 @@ class Midp {
     onFrame = null;
     onWork = null;
     drawCanvasDirect = null;
+    onPaintFailed = null;
     presentGameCanvas = null;
     _readNativeScreen = null;
     hasFrameConsumer = null;
@@ -734,7 +751,7 @@ class Midp {
     vm.reg(CV, 'repaint', '()V', (v, t, a) { repaintReq = true; return null; });
     vm.reg(CV, 'repaint', '(IIII)V', (v, t, a) { repaintReq = true; return null; });
     vm.reg(CV, 'serviceRepaints', '()V', (v, t, a) {
-      if (identical(canvas, a[0])) {
+      if (identical(canvas, a[0]) && repaintReq) {
         repaintReq = false;
         _paintNow();
       }
@@ -797,13 +814,14 @@ class Midp {
         }
         return;
       }
+      final full = left == 0 && top == 0 && right == width && bottom == height;
+      if (full) _paintFailed = false;
       if (hasFrameConsumer?.call() == false) {
         // Coalesce hidden flushes until a viewer or Canvas paint reads the screen.
         _deferredGameCanvas = buffer;
         return;
       } else {
-        if (left == 0 && top == 0 && right == width && bottom == height &&
-            presentGameCanvas?.call(buffer) == true) {
+        if (full && presentGameCanvas?.call(buffer) == true) {
           dirty = false;
           return;
         }
@@ -823,7 +841,7 @@ class Midp {
           }
         }
       }
-      dirty = true;
+      if (!_paintFailed) dirty = true;
     }
     vm.reg(GC, 'flushGraphics', '()V', (v, t, a) {
       flush(a[0], 0, 0, width, height);

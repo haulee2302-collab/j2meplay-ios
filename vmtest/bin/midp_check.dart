@@ -109,6 +109,51 @@ Future<void> main() async {
         presented != 0xff000007 || midp.screen.px[0] != 0xff000007) {
       throw StateError('GameCanvas presentation lost its flush snapshot');
     }
+    // A failed HUD draw must not present the already-cleared playfield.
+    const probe = 'HudPaintProbe';
+    vm.defClass(probe, 'javax/microedition/lcdui/Canvas');
+    final gr = vm.loadClass('javax/microedition/lcdui/Graphics');
+    final fill = vm.findMethod(gr, 'fillRect(IIII)V')!;
+    var failing = true, paints = 0, aborted = 0, published = 0;
+    vm.reg(probe, 'paint', '(Ljavax/microedition/lcdui/Graphics;)V', (v, t, args) {
+      paints++;
+      v.callSync(fill, [args[1], 0, 0, midp.width, midp.height]);
+      if (failing) throw v.ex('java/lang/IllegalStateException', 'HUD interrupted');
+      return null;
+    });
+    final hudCanvas = JObject(vm.loadClass(probe));
+    final service = vm.findMethod(hudCanvas.cls, 'serviceRepaints()V')!;
+    midp.onPaintFailed = () => aborted++;
+    midp.onFrame = () => published++;
+    midp.setCurrent(hudCanvas);
+    midp.tick();
+    if (aborted != 1 || published != 0 || midp.hasCompleteScreen) {
+      throw StateError('Incomplete software HUD frame was published');
+    }
+    final pixels = Uint32List(midp.width * midp.height);
+    midp.drawCanvasDirect = (draw) {
+      final surface = DirectPaintSurface(midp.width, midp.height, pixels, midp.width, () => midp.screen);
+      try {
+        draw(surface);
+        if (!surface.drewDirectly) throw StateError('Expected direct paint');
+        published++;
+        return true;
+      } finally {
+        surface.release();
+      }
+    };
+    midp.repaintReq = true;
+    vm.callSync(service, [hudCanvas]);
+    if (aborted != 2 || published != 0 || midp.hasCompleteScreen) {
+      throw StateError('Incomplete texture HUD frame was published');
+    }
+    failing = false;
+    midp.repaintReq = true;
+    vm.callSync(service, [hudCanvas]);
+    vm.callSync(service, [hudCanvas]);
+    if (!midp.hasCompleteScreen || paints != 3 || published != 1) {
+      throw StateError('HUD paint did not recover or was serviced twice');
+    }
     final conn = NetConn('http://localhost/')..isHttp = true;
     conn.close();
     await conn.runHttp(null);

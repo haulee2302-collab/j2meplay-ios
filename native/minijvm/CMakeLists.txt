@@ -1,0 +1,119 @@
+cmake_minimum_required(VERSION 3.24)
+project(j2meplay_minijvm LANGUAGES C)
+
+include(FetchContent)
+FetchContent_Declare(minijvm
+  URL https://codeload.github.com/digitalgust/miniJVM/zip/31833808907c52860dd9d6ce65e6e73f791940c4
+  URL_HASH SHA256=5e9e50d71d1d2515dc075faf6da848ff6dd3c2dae742a82bfd0510eee2499a9f
+  DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+  SOURCE_SUBDIR unused
+)
+FetchContent_MakeAvailable(minijvm)
+
+set(vm "${minijvm_SOURCE_DIR}/minijvm/c")
+file(GLOB sources CONFIGURE_DEPENDS
+  "${vm}/jvm/*.c" "${vm}/utils/*.c"
+  "${vm}/utils/https/*.c" "${vm}/utils/https/mbedtls/library/*.c"
+)
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  set(vm_init "${vm}/jvm/jvm.c")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${vm_init}")
+  file(READ "${vm_init}" vm_init_source)
+  string(REPLACE "    os_setup_crash_handler();" "" vm_init_source "${vm_init_source}")
+  string(REGEX REPLACE "    signal\\(SIG(ABRT|FPE|SEGV|TERM|PIPE),[^\n]*\n" "" vm_init_source "${vm_init_source}")
+  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c" CONTENT "@vm_init_source@" @ONLY)
+  list(REMOVE_ITEM sources "${vm_init}")
+  list(APPEND sources "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c")
+endif()
+add_library(j2meplay_minijvm STATIC
+  FrameSink.c ${sources} "${vm}/utils/sljit/sljitLir.c" "${vm}/utils/mimalloc/src/static.c"
+)
+set_target_properties(j2meplay_minijvm PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
+target_include_directories(j2meplay_minijvm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${vm}/jvm" "${vm}/utils"
+  PRIVATE "${vm}/utils/sljit" "${vm}/utils/https"
+    "${vm}/utils/https/mbedtls/include" "${vm}/utils/mimalloc/include"
+)
+if(MSVC)
+  target_compile_options(j2meplay_minijvm PRIVATE /utf-8)
+endif()
+if(WIN32)
+  target_link_libraries(j2meplay_minijvm PUBLIC ws2_32)
+else()
+  find_package(Threads REQUIRED)
+  target_link_libraries(j2meplay_minijvm PUBLIC Threads::Threads m ${CMAKE_DL_LIBS})
+endif()
+
+option(J2MEPLAY_MINIJVM_HOST_CHECK "Build and run a Java JAR on the desktop host" OFF)
+if(J2MEPLAY_MINIJVM_HOST_CHECK OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  FetchContent_Declare(jarbox_midp
+    URL https://codeload.github.com/ccbkv/J2MEEmulator-iOS/zip/8afc8d808ca22160139333d1d58138c7dca91169
+    URL_HASH SHA256=cddfd91c2c673d224f779b8ab1ac2a81c396e1c14fc5650eab1be1071db25917
+    DOWNLOAD_EXTRACT_TIMESTAMP FALSE
+    SOURCE_SUBDIR unused
+  )
+  FetchContent_MakeAvailable(jarbox_midp)
+endif()
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  include(IosRenderer.cmake)
+endif()
+if(J2MEPLAY_MINIJVM_HOST_CHECK)
+  find_package(Java 9 REQUIRED COMPONENTS Development)
+  enable_testing()
+  add_executable(j2meplay_frame_sink_check FrameSinkCheck.c)
+  target_link_libraries(j2meplay_frame_sink_check PRIVATE j2meplay_minijvm)
+  add_test(NAME miniJVM.frame_sink COMMAND j2meplay_frame_sink_check)
+  set(runtime "${minijvm_SOURCE_DIR}/minijvm/java/src/main")
+  file(GLOB_RECURSE runtime_java CONFIGURE_DEPENDS "${runtime}/java/*.java")
+  file(GLOB_RECURSE runtime_resources CONFIGURE_DEPENDS "${runtime}/resource/*")
+  include(RuntimeCompatibility.cmake)
+  j2meplay_runtime_compatibility(runtime_java "${runtime}")
+  set(javac_args "${CMAKE_CURRENT_BINARY_DIR}/runtime-sources.txt")
+  string(REPLACE ";" "\"\n\"" runtime_java_quoted "${runtime_java}")
+  file(GENERATE OUTPUT "${javac_args}" CONTENT "\"${runtime_java_quoted}\"\n")
+  set(runtime_jar "${CMAKE_CURRENT_BINARY_DIR}/minijvm_rt.jar")
+  set(check_jar "${CMAKE_CURRENT_BINARY_DIR}/host-check.jar")
+  add_custom_command(OUTPUT "${runtime_jar}" "${check_jar}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory runtime-classes check-classes
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 8 -encoding UTF-8 -d runtime-classes "@${javac_args}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory "${runtime}/resource" runtime-classes
+    COMMAND "${Java_JAR_EXECUTABLE}" cf "${runtime_jar}" -C runtime-classes .
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 8 -d check-classes "${CMAKE_CURRENT_SOURCE_DIR}/HostCheck.java"
+    COMMAND "${Java_JAR_EXECUTABLE}" cf "${check_jar}" -C check-classes .
+    DEPENDS ${runtime_java} ${runtime_resources} HostCheck.java
+    VERBATIM
+  )
+  add_custom_target(j2meplay_minijvm_jars DEPENDS "${runtime_jar}" "${check_jar}")
+  add_executable(j2meplay_minijvm_host "${vm}/main.c")
+  target_link_libraries(j2meplay_minijvm_host PRIVATE j2meplay_minijvm)
+  add_test(NAME miniJVM.jar COMMAND j2meplay_minijvm_host
+    -bootclasspath "${runtime_jar}" -cp "${check_jar}" HostCheck)
+  set_tests_properties(miniJVM.jar PROPERTIES TIMEOUT 30 PASS_REGULAR_EXPRESSION "J2ME Play miniJVM OK")
+  file(GLOB_RECURSE midp_java CONFIGURE_DEPENDS "${jarbox_midp_SOURCE_DIR}/j2me_api/src/*.java")
+  string(REPLACE ";" "\"\n\"" midp_java_quoted "${midp_java}")
+  set(midp_args "${CMAKE_CURRENT_BINARY_DIR}/midp-sources.txt")
+  file(GENERATE OUTPUT "${midp_args}" CONTENT "\"${midp_java_quoted}\"\n")
+  set(midp_jar "${CMAKE_CURRENT_BINARY_DIR}/j2me_api.jar")
+  set(midlet_jar "${CMAKE_CURRENT_BINARY_DIR}/lifecycle-check.jar")
+  add_custom_command(OUTPUT "${midp_jar}" "${midlet_jar}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory midp-classes midlet-classes
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 8 -encoding UTF-8 -cp "${runtime_jar}" -d midp-classes "@${midp_args}"
+    COMMAND "${Java_JAR_EXECUTABLE}" cf "${midp_jar}" -C midp-classes .
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 8 -cp "${midp_jar}" -d midlet-classes "${CMAKE_CURRENT_SOURCE_DIR}/LifecycleCheck.java"
+    COMMAND "${Java_JAR_EXECUTABLE}" cfm "${midlet_jar}" "${CMAKE_CURRENT_SOURCE_DIR}/LifecycleCheck.mf" -C midlet-classes .
+    DEPENDS "${runtime_jar}" ${midp_java} LifecycleCheck.java LifecycleCheck.mf
+    VERBATIM
+  )
+  add_custom_target(j2meplay_minijvm_midp DEPENDS "${midp_jar}" "${midlet_jar}")
+  add_dependencies(j2meplay_minijvm_midp j2meplay_minijvm_jars)
+  add_dependencies(j2meplay_minijvm_host j2meplay_minijvm_midp)
+  if(WIN32)
+    set(classpath_separator ";")
+  else()
+    set(classpath_separator ":")
+  endif()
+  add_test(NAME miniJVM.midlet COMMAND j2meplay_minijvm_host
+    -bootclasspath "${runtime_jar}" -cp "${midp_jar}${classpath_separator}${midlet_jar}"
+    javax.microedition.shell.MIDletRunner "${midlet_jar}")
+  set_tests_properties(miniJVM.midlet PROPERTIES TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "MIDlet lifecycle complete")
+endif()

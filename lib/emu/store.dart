@@ -86,6 +86,17 @@ class EmuStore {
     if (d.existsSync()) d.deleteSync(recursive: true);
   }
 
+  static Directory _nativeJarDir(Directory instance, String jarId) =>
+      Directory('${instance.path}/native_$jarId');
+
+  static Future<Directory> nativeJarData(LocalInstance inst) async {
+    final safeId = RegExp(r'^[a-zA-Z0-9_-]+$');
+    if (!safeId.hasMatch(inst.id) || !safeId.hasMatch(inst.jarId)) {
+      throw ArgumentError('Mã giả lập hoặc JAR không hợp lệ');
+    }
+    return _nativeJarDir(await instanceDir(inst.id), inst.jarId).create(recursive: true);
+  }
+
   /// Xóa dữ liệu lưu của JAR trên một giả lập, gồm cả nguồn RMS đời cũ.
   static Future<void> clearJarData(LocalInstance inst) async {
     final safeId = RegExp(r'^[a-zA-Z0-9_-]+$');
@@ -94,6 +105,8 @@ class EmuStore {
     }
     final d = Directory('${(await root()).path}/inst/${inst.id}');
     await RmsMigration.clear(File('${d.path}/rms_${inst.jarId}.json'));
+    final native = _nativeJarDir(d, inst.jarId);
+    if (await native.exists()) await native.delete(recursive: true);
     final preview = File('${d.path}/jp_shot.png');
     if (await preview.exists()) await preview.delete();
   }

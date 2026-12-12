@@ -123,12 +123,31 @@ private let finishLocal: @convention(c) (UnsafeRawPointer, Int32) -> Void = {
     }
 }
 
+#if JP_MINIJVM
+private final class NativeMidlet {
+    let id: Int64
+    let texture: LocalTexture
+    var stopping = false
+    var finished: Int32?
+
+    init(id: Int64, texture: LocalTexture) {
+        self.id = id
+        self.texture = texture
+    }
+}
+#endif
+
 public final class JpJpcPlugin: NSObject, FlutterPlugin {
     private let registry: FlutterTextureRegistry
     private let initQueue = DispatchQueue(label: "jp.jpc.metal.init", qos: .userInitiated)
     private var context: MetalContext?
     private var sessions: [Int64: MetalSession] = [:]
     private var localTextures: [Int64: LocalTexture] = [:]
+#if JP_MINIJVM
+    private let nativeQueue = DispatchQueue(label: "jp.minijvm.midlet", qos: .userInitiated)
+    private var nativeMidlet: NativeMidlet?
+    private var nativeStopResults: [FlutterResult] = []
+#endif
 
     private init(registry: FlutterTextureRegistry) {
         self.registry = registry
@@ -142,6 +161,40 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
+#if JP_MINIJVM
+        case "startNative":
+            startNative(call.arguments, result: result)
+        case "nativeStatus":
+            guard let midlet = nativeSession(call.arguments) else { result(nil); return }
+            result(midlet.finished.map { Int($0) + 2 } ?? (midlet.texture.hasPixels ? 1 : 0))
+        case "nativePixels":
+            result(nativeSession(call.arguments)?.texture.snapshot())
+        case "nativeVisible":
+            if let args = call.arguments as? [Int], args.count == 2,
+               nativeSession(args[0])?.stopping == false {
+                jp_ios_session_visible(args[1] == 0 ? 0 : 1)
+            }
+            result(nil)
+        case "nativeInput":
+            if let args = call.arguments as? [Int], args.count == 4,
+               let type = Int32(exactly: args[1]), let x = Int32(exactly: args[2]),
+               let y = Int32(exactly: args[3]), let midlet = nativeSession(args[0]),
+               !midlet.stopping && midlet.finished == nil {
+                if type >= 3 { jp_ios_session_key(type, x) }
+                else { jp_ios_session_touch(type, x, y) }
+            }
+            result(nil)
+        case "stopNative":
+            guard let midlet = nativeSession(call.arguments) else { result(nil); return }
+            midlet.stopping = true
+            if midlet.finished != nil {
+                removeNative(midlet)
+                result(nil)
+            } else {
+                nativeStopResults.append(result)
+                jp_ios_session_stop()
+            }
+#endif
         case "createLocal":
             guard let args = call.arguments as? [Int], args.count == 2,
                   args[0] > 0, args[1] > 0,
@@ -1128,3 +1181,94 @@ private final class DrawBatch {
         try arc(x + w - aw, y + h - ah, aw, ah, 270, 90, filled)
     }
 }
+
+#if JP_MINIJVM
+private extension LocalTexture {
+    var hasPixels: Bool {
+        guard let pixel = texture.copyPixelBuffer() else { return false }
+        pixel.release()
+        return true
+    }
+
+    func snapshot() -> FlutterStandardTypedData? {
+        guard let pixel = texture.copyPixelBuffer()?.takeRetainedValue(),
+              CVPixelBufferLockBaseAddress(pixel, .readOnly) == kCVReturnSuccess else { return nil }
+        defer { CVPixelBufferUnlockBaseAddress(pixel, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else { return nil }
+        let width = CVPixelBufferGetWidth(pixel) * 4
+        let height = CVPixelBufferGetHeight(pixel)
+        let stride = CVPixelBufferGetBytesPerRow(pixel)
+        var data = Data(count: width * height)
+        data.withUnsafeMutableBytes { (dest: UnsafeMutableRawBufferPointer) in
+            guard let pointer = dest.baseAddress else { return }
+            for row in 0..<height {
+                pointer.advanced(by: row * width).copyMemory(
+                    from: base.advanced(by: row * stride), byteCount: width)
+            }
+        }
+        return FlutterStandardTypedData(bytes: data)
+    }
+}
+
+private extension JpJpcPlugin {
+    func nativeSession(_ id: Any?) -> NativeMidlet? {
+        guard let candidate = nativeMidlet, (id as? NSNumber)?.int64Value == candidate.id else { return nil }
+        return candidate
+    }
+
+    func removeNative(_ midlet: NativeMidlet) {
+        guard nativeMidlet === midlet else { return }
+        nativeMidlet = nil
+        registry.unregisterTexture(midlet.id)
+        let callbacks = nativeStopResults
+        nativeStopResults.removeAll()
+        callbacks.forEach { $0(nil) }
+    }
+
+    func startNative(_ arguments: Any?, result: @escaping FlutterResult) {
+        guard nativeMidlet == nil else { result(nil); return }
+        guard let args = arguments as? [String: Any],
+              let jar = args["jar"] as? String, let save = args["save"] as? String,
+              let width = args["width"] as? Int, let height = args["height"] as? Int,
+              let fps = args["fps"] as? Int, let sound = args["sound"] as? Bool,
+              (1...4096).contains(width), (1...4096).contains(height),
+              let bundle = Bundle(for: JpJpcPlugin.self).url(forResource: "jp_minijvm", withExtension: "bundle")
+                ?? Bundle.main.url(forResource: "jp_minijvm", withExtension: "bundle"),
+              let resources = Bundle(url: bundle)?.resourcePath else {
+            result(FlutterError(code: "MIDLET_CONFIG", message: "Không mở được tài nguyên miniJVM", details: nil))
+            return
+        }
+        do {
+            let local = try LocalTexture(width: width, height: height)
+            let id = registry.register(local.texture)
+            guard id >= 0 else { throw JpcError.invalid("Unable to register MIDP texture") }
+            let midlet = NativeMidlet(id: id, texture: local)
+            nativeMidlet = midlet
+            local.onFrame = { [weak self, weak midlet] in
+                DispatchQueue.main.async { [weak self, weak midlet] in
+                    guard let self = self, let midlet = midlet, self.nativeMidlet === midlet,
+                          !midlet.stopping else { return }
+                    self.registry.textureFrameAvailable(id)
+                }
+            }
+            jp_ios_session_prepare()
+            nativeQueue.async { [self, midlet] in
+                let code = autoreleasepool {
+                    jp_ios_session_run(resources, jar, save, Int32(clamping: fps), sound ? 1 : 0,
+                        JpIosTexture(
+                            handle: UnsafeRawPointer(Unmanaged.passUnretained(midlet.texture).toOpaque()),
+                            width: width, height: height, acquire: acquireLocal,
+                            stride: localStride, finish: finishLocal))
+                }
+                DispatchQueue.main.async { [self, midlet] in
+                    midlet.finished = code
+                    if midlet.stopping { removeNative(midlet) }
+                }
+            }
+            result(id)
+        } catch {
+            result(failure(error))
+        }
+    }
+}
+#endif
