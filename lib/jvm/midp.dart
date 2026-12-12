@@ -92,6 +92,7 @@ class Midp {
   final int width, height;
   late final Surface _screen = Surface(width, height);
   Surface? _deferredGameCanvas;
+  Surface? _paintingScreen;
   void Function(Surface)? _readNativeScreen;
   bool? Function(void Function(Surface))? drawCanvasDirect;
   bool Function(Surface)? presentGameCanvas;
@@ -261,7 +262,7 @@ class Midp {
       final paint = _m(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V');
       final gameCanvas = _isGame(c);
       if (!gameCanvas || (paint != null && paint.native == null)) {
-        _paintNow(allowDirect: !gameCanvas);
+        _paintNow();
       }
     }
     if (dirty) {
@@ -272,15 +273,26 @@ class Midp {
 
   bool _isGame(JObject c) => c.cls.isSubOf(vm.loadClass('javax/microedition/lcdui/game/GameCanvas'));
 
-  void _paintNow({bool allowDirect = false}) {
+  void _paintNow() {
     final c = canvas;
     if (c == null) return;
     void draw(Surface surface) {
-      final go = vm.box('javax/microedition/lcdui/Graphics', _G(Gfx(surface)));
-      _call(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V', [go]);
+      final previous = _paintingScreen;
+      _paintingScreen = surface;
+      try {
+        final go = vm.box('javax/microedition/lcdui/Graphics', _G(Gfx(surface)));
+        _call(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V', [go]);
+      } finally {
+        _paintingScreen = previous;
+      }
     }
 
-    final direct = allowDirect ? drawCanvasDirect?.call(draw) : null;
+    final active = _paintingScreen;
+    if (active != null) {
+      draw(active);
+      return;
+    }
+    final direct = drawCanvasDirect?.call(draw);
     if (direct == null) draw(screen);
     dirty = direct != true;
   }
@@ -772,6 +784,19 @@ class Midp {
       final right = math.min(width, x + w), bottom = math.min(height, y + h);
       if (left >= right || top >= bottom || w <= 0 || h <= 0) return;
       final buffer = gcBuf(o);
+      // A nested flush belongs to the same paint transaction as its caller.
+      final painting = _paintingScreen;
+      if (painting != null) {
+        if (left == 0 && top == 0 && right == width && bottom == height) {
+          painting.prepareFullOverwrite();
+        }
+        final dest = painting.px, stride = painting.stride;
+        for (var row = top; row < bottom; row++) {
+          dest.setRange(row * stride + left, row * stride + right,
+              buffer.px, row * width + left);
+        }
+        return;
+      }
       if (hasFrameConsumer?.call() == false) {
         // Coalesce hidden flushes until a viewer or Canvas paint reads the screen.
         _deferredGameCanvas = buffer;

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -153,10 +154,14 @@ class EmuSession extends ChangeNotifier {
   final Stopwatch _frameClock = Stopwatch()..start();
   int _nextTick = 0;
   int? _lastPresented;
-  bool get _canPresent {
+  int _presentRetryAt = 0;
+  int get _presentDue {
     final last = _lastPresented;
-    return last == null || _frameClock.elapsedMicroseconds - last >= _frameInterval - 500;
+    final due = last == null ? 0 : last + _frameInterval - 500;
+    return math.max(due, _presentRetryAt);
   }
+
+  bool get _canPresent => _frameClock.elapsedMicroseconds >= _presentDue;
   int get _frameInterval => inst.fps <= 0 ? 16000 : (1000000 ~/ inst.fps).clamp(8000, 100000);
   static final Map<String, Future<void>> _rmsLoads = {};
   static final Map<String, Future<void>> _shotWrites = {};
@@ -208,6 +213,7 @@ class EmuSession extends ChangeNotifier {
     _texture = null;
     frame.value = null;
     _lastPresented = null;
+    _presentRetryAt = 0;
     if (id != null) unawaited(_closeTexture(id));
   }
   bool get stopped => _stopped;
@@ -364,18 +370,26 @@ class EmuSession extends ChangeNotifier {
   void _scheduleTick() {
     final m = midp;
     if (_stopped || m == null || _timer != null) return;
-    final localPending = _pendingFrame && !_busy && ((_showLocal && !_textureFailed) || _showPip);
+    final localPending = _pendingFrame && !_busy && _showLocal && !_textureFailed;
     final pipPending = _pendingPip && !_busy && _showPip;
-    if (!m.needsTick && !localPending && !pipPending) return;
-    final remaining = _nextTick - _frameClock.elapsedMicroseconds;
-    _timer = Timer(Duration(microseconds: remaining > 0 ? remaining : 0), () {
+    final tickPending = m.needsTick || pipPending;
+    if (!tickPending && !localPending) return;
+
+    // A frame already composed must not wait for the next paint tick.
+    final due = localPending
+        ? (tickPending ? math.min(_presentDue, _nextTick) : _presentDue)
+        : _nextTick;
+    final remaining = due - _frameClock.elapsedMicroseconds;
+    final delay = Duration(milliseconds: remaining > 0 ? (remaining + 999) ~/ 1000 : 0);
+    _timer = Timer(delay, () {
       final now = _frameClock.elapsedMicroseconds;
-      final interval = _frameInterval;
-      // Keep the active cadence even if a callback runs a little late.
-      _nextTick = now - _nextTick >= interval ? now + interval : _nextTick + interval;
       try {
-        if (m.needsTick) m.tick();
-        if (_pendingFrame && !_busy) {
+        if (now >= _nextTick) {
+          final interval = _frameInterval;
+          _nextTick = now - _nextTick >= interval ? now + interval : _nextTick + interval;
+          if (m.needsTick) m.tick();
+        }
+        if (_pendingFrame && !_busy && _showLocal && !_textureFailed && _canPresent) {
           _publish();
         } else if (_pendingPip && !_busy && _showPip && Pip.canSend) {
           _publish(pipOnly: true);
@@ -395,7 +409,8 @@ class EmuSession extends ChangeNotifier {
       return;
     }
     if (_busy) {
-      _pendingFrame = true;
+      if (!pipOnly && _showLocal) _pendingFrame = true;
+      if (_showPip) _pendingPip = true;
       return;
     }
     final needsLocal = _showLocal && !_textureFailed && !pipOnly;
@@ -439,6 +454,8 @@ class EmuSession extends ChangeNotifier {
       if (texture.upload(bytes, m.width * 4, m.height)) {
         _didPresent(texture.id);
       } else {
+        // A busy pixel-buffer pool must not turn a late frame into a polling loop.
+        _presentRetryAt = _frameClock.elapsedMicroseconds + 4000;
         _pendingFrame = true;
       }
     } catch (error) {
@@ -457,6 +474,7 @@ class EmuSession extends ChangeNotifier {
 
   void _didPresent(int id) {
     _lastPresented = _frameClock.elapsedMicroseconds;
+    _presentRetryAt = 0;
     frame.value = id;
     if (error && ready) _set('Đang chạy');
   }
