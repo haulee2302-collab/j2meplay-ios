@@ -24,6 +24,7 @@ class DirectPaintSurface extends Surface {
   final Surface Function() _software;
   final int _nativeStride;
   Uint32List? _native;
+  Surface? _softwareTarget;
   bool _decided = false;
   bool _direct = false;
 
@@ -42,7 +43,10 @@ class DirectPaintSurface extends Surface {
   @override
   Uint32List get px {
     _decided = true;
-    return drewDirectly ? _native! : _software().px;
+    if (drewDirectly) return _native!;
+    // After release, a retained Graphics must resolve the current screen again.
+    if (_native == null) return _software().px;
+    return (_softwareTarget ??= _software()).px;
   }
 
   @override
@@ -53,6 +57,7 @@ class DirectPaintSurface extends Surface {
 
   void release() {
     _native = null;
+    _softwareTarget = null;
   }
 }
 
@@ -100,11 +105,10 @@ class Gfx {
   void _put(int x, int y, int c) {
     if (x < cx || y < cy || x >= cx + cw || y >= cy + ch || x < 0 || y < 0 || x >= s.w || y >= s.h) return;
     final a = c >>> 24;
-    if (a == 255) {
-      s.px[y * s.stride + x] = c;
-    } else if (a != 0) {
-      s.px[y * s.stride + x] = blend(s.px[y * s.stride + x], c);
-    }
+    if (a == 0) return;
+    final pixels = s.px;
+    final index = y * s.stride + x;
+    pixels[index] = a == 255 ? c : blend(pixels[index], c);
   }
 
   static int blend(int dst, int src) {

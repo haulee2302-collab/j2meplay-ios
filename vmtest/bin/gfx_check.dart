@@ -76,7 +76,13 @@ void main() {
   }
   final partial = DirectPaintSurface(3, 2, borrowed, 5, fallback);
   final incremental = Gfx(partial)..color = 0xff666666;
+  final readsBeforePartial = fallbackReads;
   incremental.fillRect(1, 1, 1, 1);
+  incremental.color = 0xff666666;
+  incremental.drawLine(1, 1, 1, 1);
+  if (fallbackReads != readsBeforePartial + 1) {
+    throw StateError('Incremental paint fetched the software surface repeatedly');
+  }
   if (partial.drewDirectly || backing.px[4] != 0xff666666 ||
       backing.px[5] != 0xff112233 || borrowed[6] != 0xff000005) {
     throw StateError('Partial drawing lost previously displayed pixels');
