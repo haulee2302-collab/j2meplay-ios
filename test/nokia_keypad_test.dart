@@ -1,10 +1,9 @@
-import 'dart:async';
-import 'dart:typed_data';
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:j2meplay/emu/frame_view.dart';
 import 'package:j2meplay/emu/screens_ui.dart';
+import 'package:j2meplay/emu/session.dart';
+import 'package:j2meplay/emu/store.dart';
 import 'package:j2meplay/game/connection.dart';
 import 'package:j2meplay/game/keypad.dart';
 import 'package:j2meplay/jvm/jar.dart';
@@ -83,19 +82,23 @@ void main() {
     vm.stop();
   });
 
-  test('Flutter takes a snapshot of mutable BGRA input before decoding',
-      () async {
-    final pixels = Uint8List.fromList([0x11, 0x22, 0x33, 0xff]);
-    final imageReady = Completer<ui.Image>();
-    ui.decodeImageFromPixels(
-        pixels, 1, 1, ui.PixelFormat.bgra8888, imageReady.complete);
-    pixels.fillRange(0, pixels.length, 0);
-    final image = await imageReady.future;
-    try {
-      expect((await image.toByteData())!.buffer.asUint8List(),
-          [0x33, 0x22, 0x11, 0xff]);
-    } finally {
-      image.dispose();
-    }
+  testWidgets('A local viewer displays native texture ID zero', (tester) async {
+    final session = EmuSession(
+      const LocalInstance('a', 'Game', 'a.jar', 120, 160, 30, false, false, 0),
+    );
+    await tester.pumpWidget(MaterialApp(home: EmuFrameView(
+      session: session,
+      builder: (_) => EmuFramePixels(session),
+    )));
+    expect(find.byType(Texture), findsNothing);
+    session.frame.value = 0;
+    await tester.pump();
+    expect(tester.widget<Texture>(find.byType(Texture)).textureId, 0);
+    session.frame.value = null;
+    await tester.pump();
+    expect(find.byType(Texture), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    session.stop();
   });
 }

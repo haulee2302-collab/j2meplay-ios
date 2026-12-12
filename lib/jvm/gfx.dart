@@ -4,14 +4,56 @@ import 'dart:typed_data';
 /// Bộ vẽ phần mềm cho MIDP Graphics: ảnh ARGB 32-bit, cắt vùng (clip), trộn alpha.
 class Surface {
   final int w, h;
-  final Uint32List px;
+  final Uint32List _pixels;
+  Uint32List get px => _pixels;
+  int get stride => w;
+  void prepareFullOverwrite() {}
   bool hasAlpha;
-  Surface(this.w, this.h, {int fill = 0xFFFFFFFF, this.hasAlpha = false}) : px = Uint32List(w * h) {
+  Surface(this.w, this.h, {int fill = 0xFFFFFFFF, this.hasAlpha = false}) : _pixels = Uint32List(w * h) {
     if (fill != 0) px.fillRange(0, px.length, fill);
   }
-  Surface.from(this.w, this.h, this.px, {this.hasAlpha = true});
+  Surface.from(this.w, this.h, this._pixels, {this.hasAlpha = true});
 
   Surface copy() => Surface.from(w, h, Uint32List.fromList(px), hasAlpha: hasAlpha);
+}
+
+/// A borrowed texture is used only if the first pixel operation overwrites
+/// the whole canvas. Incremental paint keeps using the persistent screen.
+class DirectPaintSurface extends Surface {
+  static final _empty = Uint32List(0);
+  final Surface Function() _software;
+  final int _nativeStride;
+  Uint32List? _native;
+  bool _decided = false;
+  bool _direct = false;
+
+  DirectPaintSurface(int w, int h, this._native, this._nativeStride, this._software)
+      : super.from(w, h, _empty, hasAlpha: false);
+
+  bool get drewDirectly => _direct && _native != null;
+
+  @override
+  void prepareFullOverwrite() {
+    if (_decided) return;
+    _direct = _native != null;
+    _decided = true;
+  }
+
+  @override
+  Uint32List get px {
+    _decided = true;
+    return drewDirectly ? _native! : _software().px;
+  }
+
+  @override
+  int get stride {
+    _decided = true;
+    return drewDirectly ? _nativeStride : w;
+  }
+
+  void release() {
+    _native = null;
+  }
 }
 
 class GlyphData {
@@ -59,9 +101,9 @@ class Gfx {
     if (x < cx || y < cy || x >= cx + cw || y >= cy + ch || x < 0 || y < 0 || x >= s.w || y >= s.h) return;
     final a = c >>> 24;
     if (a == 255) {
-      s.px[y * s.w + x] = c;
+      s.px[y * s.stride + x] = c;
     } else if (a != 0) {
-      s.px[y * s.w + x] = blend(s.px[y * s.w + x], c);
+      s.px[y * s.stride + x] = blend(s.px[y * s.stride + x], c);
     }
   }
 
@@ -85,13 +127,19 @@ class Gfx {
     var x1 = math.min(math.min(x + w, cx + cw), s.w), y1 = math.min(math.min(y + h, cy + ch), s.h);
     if (x0 >= x1 || y0 >= y1) return;
     final a = color >>> 24;
+    if (a == 0) return;
+    if (a == 255 && x0 == 0 && y0 == 0 && x1 == s.w && y1 == s.h) {
+      s.prepareFullOverwrite();
+    }
+    final pixels = s.px;
+    final stride = s.stride;
     for (var j = y0; j < y1; j++) {
-      final row = j * s.w;
+      final row = j * stride;
       if (a == 255) {
-        s.px.fillRange(row + x0, row + x1, color);
+        pixels.fillRange(row + x0, row + x1, color);
       } else if (a != 0) {
         for (var i = x0; i < x1; i++) {
-          s.px[row + i] = blend(s.px[row + i], color);
+          pixels[row + i] = blend(pixels[row + i], color);
         }
       }
     }
@@ -147,7 +195,7 @@ class Gfx {
       for (var k = 0; k + 1 < cross.length; k += 2) {
         final xa = math.max(left, cross[k].round()), xb = math.min(right, cross[k + 1].round());
         if (xa >= xb) continue;
-        final row = y * s.w;
+        final row = y * s.stride;
         if (alpha == 255) {
           s.px.fillRange(row + xa, row + xb, color);
         } else {
@@ -238,17 +286,22 @@ class Gfx {
     final x0 = math.max(math.max(dx, cx), 0), y0 = math.max(math.max(dy, cy), 0);
     final x1 = math.min(math.min(dx + dw, cx + cw), s.w), y1 = math.min(math.min(dy + dh, cy + ch), s.h);
     if (x0 >= x1 || y0 >= y1) return;
+    if (trans == 0 && !src.hasAlpha && !identical(src, s) &&
+        x0 == 0 && y0 == 0 && x1 == s.w && y1 == s.h) {
+      s.prepareFullOverwrite();
+    }
     final sp = src.px, dp = s.px;
+    final destStride = s.stride;
     if (trans == 0 && !src.hasAlpha && !identical(sp, dp)) {
       for (var y = y0; y < y1; y++) {
-        final dest = y * s.w;
-        final source = (sy + y - dy) * src.w + sx + x0 - dx;
+        final dest = y * destStride;
+        final source = (sy + y - dy) * src.stride + sx + x0 - dx;
         dp.setRange(dest + x0, dest + x1, sp, source);
       }
       return;
     }
     // Ánh xạ điểm đầu và bước nguồn một lần cho mỗi phép biến đổi.
-    final stride = src.w;
+    final stride = src.stride;
     final (u0, v0, stepX, stepY) = switch (trans) {
       0 => (0, 0, 1, stride),
       1 => (0, sh - 1, 1, -stride),
@@ -262,7 +315,7 @@ class Gfx {
     var sourceRow = (sy + v0) * stride + sx + u0 + (x0 - dx) * stepX + (y0 - dy) * stepY;
     for (var y = y0; y < y1; y++) {
       var source = sourceRow;
-      var dest = y * s.w + x0;
+      var dest = y * destStride + x0;
       for (var x = x0; x < x1; x++) {
         final c = sp[source];
         final a = c >>> 24;
@@ -297,7 +350,7 @@ class Gfx {
     var sourceRow = offset + (y0 - y) * scan + x0 - x;
     for (var py = y0; py < y1; py++) {
       var source = sourceRow;
-      var dest = py * s.w + x0;
+      var dest = py * s.stride + x0;
       for (var px = x0; px < x1; px++) {
         final c = (data[source++] as int) & 0xffffffff;
         if (!processAlpha) {

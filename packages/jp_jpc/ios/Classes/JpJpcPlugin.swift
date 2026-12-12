@@ -28,11 +28,107 @@ private final class JpcTexture: NSObject, FlutterTexture {
     }
 }
 
+// Local MIDP already draws BGRA pixels in Dart. Upload them directly to a
+// reusable IOSurface pool without passing through the rental stream decoder.
+private final class LocalTexture {
+    let texture = JpcTexture()
+    private let pool: CVPixelBufferPool
+    private let allocationLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: 4] as CFDictionary
+    private var writable: CVPixelBuffer?
+    private var readable: CVPixelBuffer?
+    private(set) var stride = 0
+    var onFrame: (() -> Void)?
+
+    init(width: Int, height: Int) throws {
+        let attributes: [String: Any] = [
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: height,
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferIOSurfacePropertiesKey as String: [:],
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        var made: CVPixelBufferPool?
+        guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, attributes as CFDictionary, &made) == kCVReturnSuccess,
+              let made = made else { throw JpcError.invalid("Unable to create MIDP texture buffer pool") }
+        pool = made
+    }
+
+    func acquire() -> UnsafeMutableRawPointer? {
+        stride = -1
+        guard writable == nil else { return nil }
+        var pixel: CVPixelBuffer?
+        let status = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(
+            kCFAllocatorDefault, pool, allocationLimit, &pixel)
+        if status == kCVReturnWouldExceedAllocationThreshold {
+            stride = 0
+            return nil
+        }
+        guard status == kCVReturnSuccess, let pixel = pixel,
+              CVPixelBufferLockBaseAddress(pixel, []) == kCVReturnSuccess else { return nil }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else {
+            CVPixelBufferUnlockBaseAddress(pixel, [])
+            return nil
+        }
+        writable = pixel
+        stride = CVPixelBufferGetBytesPerRow(pixel)
+        return base
+    }
+
+    func acquireLatest() -> UnsafeMutableRawPointer? {
+        stride = -1
+        guard readable == nil,
+              let pixel = texture.copyPixelBuffer()?.takeRetainedValue(),
+              CVPixelBufferLockBaseAddress(pixel, .readOnly) == kCVReturnSuccess else { return nil }
+        guard let base = CVPixelBufferGetBaseAddress(pixel) else {
+            CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
+            return nil
+        }
+        readable = pixel
+        stride = CVPixelBufferGetBytesPerRow(pixel)
+        return base
+    }
+
+    func finishRead() {
+        guard let pixel = readable else { return }
+        readable = nil
+        CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
+    }
+
+    func finish(publish: Bool) {
+        guard let pixel = writable else { return }
+        writable = nil
+        CVPixelBufferUnlockBaseAddress(pixel, [])
+        if publish {
+            texture.publish(pixel)
+            onFrame?()
+        }
+    }
+}
+
+// Pass callable C ABI addresses once during registration. Each borrowed buffer
+// is acquired and finished synchronously by Dart before it can close the texture.
+private let acquireLocal: @convention(c) (UnsafeRawPointer, Int32) -> UnsafeMutableRawPointer? = {
+    let local = Unmanaged<LocalTexture>.fromOpaque($0).takeUnretainedValue()
+    return $1 == 0 ? local.acquire() : local.acquireLatest()
+}
+private let localStride: @convention(c) (UnsafeRawPointer) -> Int = {
+    Unmanaged<LocalTexture>.fromOpaque($0).takeUnretainedValue().stride
+}
+private let finishLocal: @convention(c) (UnsafeRawPointer, Int32) -> Void = {
+    let local = Unmanaged<LocalTexture>.fromOpaque($0).takeUnretainedValue()
+    if $1 < 0 {
+        local.finishRead()
+    } else {
+        local.finish(publish: $1 != 0)
+    }
+}
+
 public final class JpJpcPlugin: NSObject, FlutterPlugin {
     private let registry: FlutterTextureRegistry
     private let initQueue = DispatchQueue(label: "jp.jpc.metal.init", qos: .userInitiated)
     private var context: MetalContext?
     private var sessions: [Int64: MetalSession] = [:]
+    private var localTextures: [Int64: LocalTexture] = [:]
 
     private init(registry: FlutterTextureRegistry) {
         self.registry = registry
@@ -46,6 +142,42 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         switch call.method {
+        case "createLocal":
+            guard let args = call.arguments as? [Int], args.count == 2,
+                  args[0] > 0, args[1] > 0,
+                  args[0] <= Int(Int32.max), args[1] <= Int(Int32.max),
+                  args[0] <= Int.max / 4 / args[1] else {
+                result(failure(JpcError.invalid("Invalid MIDP texture size")))
+                return
+            }
+            do {
+                let local = try LocalTexture(width: args[0], height: args[1])
+                let id = registry.register(local.texture)
+                guard id >= 0 else { throw JpcError.invalid("Unable to register MIDP texture") }
+                localTextures[id] = local
+                local.onFrame = { [weak self, weak local] in
+                    DispatchQueue.main.async { [weak self, weak local] in
+                        guard let self = self, let local = local,
+                              self.localTextures[id] === local else { return }
+                        self.registry.textureFrameAvailable(id)
+                    }
+                }
+                result([
+                    id,
+                    Int64(Int(bitPattern: Unmanaged.passUnretained(local).toOpaque())),
+                    unsafeBitCast(acquireLocal, to: Int64.self),
+                    unsafeBitCast(localStride, to: Int64.self),
+                    unsafeBitCast(finishLocal, to: Int64.self)
+                ])
+            } catch {
+                result(failure(error))
+            }
+        case "closeLocal":
+            if let id = (call.arguments as? NSNumber)?.int64Value,
+               localTextures.removeValue(forKey: id) != nil {
+                registry.unregisterTexture(id)
+            }
+            result(nil)
         case "create":
             initQueue.async {
                 do {

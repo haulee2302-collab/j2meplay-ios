@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../theme.dart';
+
 import 'session.dart';
 
 /// Chỉ cập nhật vùng ảnh; đếm cả cửa sổ nổi và các ô đồng bộ.
@@ -50,4 +52,17 @@ class _EmuFrameViewState extends State<EmuFrameView> {
           builder: (context, _, __) => widget.builder(context),
         ),
       );
+}
+
+/// Paint the published buffer in each local viewer. Native texture updates
+/// repaint directly, so widgets rebuild only when the surface changes.
+class EmuFramePixels extends StatelessWidget {
+  final EmuSession session;
+  const EmuFramePixels(this.session, {super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final id = session.frame.value;
+    return id == null ? const SizedBox.shrink() : Texture(textureId: id, filterQuality: Jp.fq);
+  }
 }

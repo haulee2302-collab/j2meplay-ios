@@ -92,12 +92,29 @@ class Midp {
   final int width, height;
   late final Surface _screen = Surface(width, height);
   Surface? _deferredGameCanvas;
+  void Function(Surface)? _readNativeScreen;
+  bool? Function(void Function(Surface))? drawCanvasDirect;
+  bool Function(Surface)? presentGameCanvas;
+
+  void useNativeScreen(void Function(Surface) read) {
+    _deferredGameCanvas = null;
+    _readNativeScreen = read;
+  }
+
+  void preserveNativeScreen() {
+    final read = _readNativeScreen;
+    _readNativeScreen = null;
+    read?.call(_screen);
+  }
 
   Surface get screen {
     final deferred = _deferredGameCanvas;
     if (deferred != null) {
       _screen.px.setAll(0, deferred.px);
       _deferredGameCanvas = null;
+      _readNativeScreen = null;
+    } else {
+      preserveNativeScreen();
     }
     return _screen;
   }
@@ -242,7 +259,10 @@ class Midp {
       repaintReq = false;
       // GameCanvas thường tự flushGraphics; vẫn gọi paint() nếu game ghi đè.
       final paint = _m(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V');
-      if (!_isGame(c) || (paint != null && paint.native == null)) _paintNow();
+      final gameCanvas = _isGame(c);
+      if (!gameCanvas || (paint != null && paint.native == null)) {
+        _paintNow(allowDirect: !gameCanvas);
+      }
     }
     if (dirty) {
       dirty = false;
@@ -252,13 +272,17 @@ class Midp {
 
   bool _isGame(JObject c) => c.cls.isSubOf(vm.loadClass('javax/microedition/lcdui/game/GameCanvas'));
 
-  void _paintNow() {
+  void _paintNow({bool allowDirect = false}) {
     final c = canvas;
     if (c == null) return;
-    final gx = Gfx(screen);
-    final go = vm.box('javax/microedition/lcdui/Graphics', _G(gx));
-    _call(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V', [go]);
-    dirty = true;
+    void draw(Surface surface) {
+      final go = vm.box('javax/microedition/lcdui/Graphics', _G(Gfx(surface)));
+      _call(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V', [go]);
+    }
+
+    final direct = allowDirect ? drawCanvasDirect?.call(draw) : null;
+    if (direct == null) draw(screen);
+    dirty = direct != true;
   }
 
   static int keyCodeOf(String k) {
@@ -359,6 +383,9 @@ class Midp {
     onScreen = null;
     onFrame = null;
     onWork = null;
+    drawCanvasDirect = null;
+    presentGameCanvas = null;
+    _readNativeScreen = null;
     hasFrameConsumer = null;
     _deferredGameCanvas = null;
     onExit = null;
@@ -750,11 +777,17 @@ class Midp {
         _deferredGameCanvas = buffer;
         return;
       } else {
+        if (left == 0 && top == 0 && right == width && bottom == height &&
+            presentGameCanvas?.call(buffer) == true) {
+          dirty = false;
+          return;
+        }
         if (left == 0 && right == width) {
           if (top != 0 || bottom != height) {
             screen.px.setRange(top * width, bottom * width, buffer.px, top * width);
           } else {
             _deferredGameCanvas = null;
+            _readNativeScreen = null;
             _screen.px.setAll(0, buffer.px);
           }
         } else {

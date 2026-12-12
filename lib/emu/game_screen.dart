@@ -238,7 +238,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                                 onPointerMove: (e) => touch('move', e.localPosition),
                                 onPointerUp: (e) => touch('up', e.localPosition),
                                 onPointerCancel: (e) => touch('up', e.localPosition),
-                                child: RawImage(image: s.frame.value, fit: BoxFit.fill, filterQuality: Jp.fq),
+                                child: EmuFramePixels(s),
                               ),
                             if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(key: _midpScreen, midp: s.midp!)),
                             if ((s.frame.value == null && s.midp?.form == null) || s.error)

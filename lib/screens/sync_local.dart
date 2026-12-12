@@ -130,7 +130,7 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
                     onPointerMove: (e) => _touch(s, 'move', e.localPosition, size),
                     onPointerUp: (e) => _touch(s, 'up', e.localPosition, size),
                     onPointerCancel: (e) => _touch(s, 'up', e.localPosition, size),
-                    child: RawImage(image: s.frame.value, fit: BoxFit.fill, filterQuality: Jp.fq),
+                    child: EmuFramePixels(s),
                   ),
                 if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: s.midp!)),
                 if ((s.frame.value == null && s.midp?.form == null) || s.error)

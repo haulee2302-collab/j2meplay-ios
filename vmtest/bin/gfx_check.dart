@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../lib/jvm/gfx.dart';
 
 void main() {
@@ -49,6 +51,41 @@ void main() {
   if (clipped.px[0] != 0xff000000 || clipped.px[2] != 0xff000003 ||
       clipped.px[3] != 0xff000000 || clipped.px[4] != 0xff000005) {
     throw StateError('Opaque row copy ignored clipping or stride');
+  }
+  final backing = Surface(3, 2, fill: 0xff112233);
+  final borrowed = Uint32List(10)..fillRange(0, 10, 0xff987654);
+  var fallbackReads = 0;
+  Surface fallback() {
+    fallbackReads++;
+    return backing;
+  }
+  final direct = DirectPaintSurface(3, 2, borrowed, 5, fallback);
+  final painter = Gfx(direct)..color = 0xff444444;
+  painter.fillRect(0, 0, 3, 2);
+  painter.blit(opaque, 1, 1, 2, 1, 0, 1, 1);
+  if (!direct.drewDirectly || fallbackReads != 0 ||
+      borrowed[2] != 0xff444444 || borrowed[3] != 0xff987654 ||
+      borrowed[5] != 0xff444444 || borrowed[6] != 0xff000005 ||
+      borrowed[7] != 0xff000006 || borrowed[8] != 0xff987654) {
+    throw StateError('Direct paint did not honor native row stride');
+  }
+  direct.release();
+  painter.fillRect(0, 0, 1, 1);
+  if (borrowed[0] != 0xff444444 || backing.px[0] != 0xff444444) {
+    throw StateError('Graphics wrote into a released buffer');
+  }
+  final partial = DirectPaintSurface(3, 2, borrowed, 5, fallback);
+  final incremental = Gfx(partial)..color = 0xff666666;
+  incremental.fillRect(1, 1, 1, 1);
+  if (partial.drewDirectly || backing.px[4] != 0xff666666 ||
+      backing.px[5] != 0xff112233 || borrowed[6] != 0xff000005) {
+    throw StateError('Partial drawing lost previously displayed pixels');
+  }
+  final directBlit = DirectPaintSurface(3, 2, borrowed, 5, fallback);
+  Gfx(directBlit).blit(opaque, 0, 0, 3, 2, 0, 0, 0);
+  if (!directBlit.drewDirectly || borrowed[0] != 0xff000001 ||
+      borrowed[5] != 0xff000004 || borrowed[8] != 0xff987654) {
+    throw StateError('Opaque background did not write directly');
   }
   print('Gfx.blit: $cases cases passed');
   var polygons = 0;

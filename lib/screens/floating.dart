@@ -369,7 +369,7 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
                       onPointerMove: (e) => touch('move', e.localPosition),
                       onPointerUp: (e) => touch('up', e.localPosition),
                       onPointerCancel: (e) => touch('up', e.localPosition),
-                      child: RawImage(image: ses.frame.value, fit: BoxFit.fill, filterQuality: Jp.fq),
+                      child: EmuFramePixels(ses),
                     )
                   else if (ses.midp?.form == null)
                     Container(

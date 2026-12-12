@@ -95,6 +95,20 @@ Future<void> main() async {
     }
     vm.callSync(flushRegion, [canvas, 0, 0, 0, 1]);
     if (screen.px[1] == 0xff000006) throw StateError('Empty flush changed the screen');
+    late int presented;
+    midp.presentGameCanvas = (source) {
+      presented = source.px[0];
+      midp.useNativeScreen((dest) => dest.px[0] = presented);
+      return true;
+    };
+    buffer.px[0] = 0xff000007;
+    final beforeDirect = screen.px[0];
+    vm.callSync(flush, [canvas]);
+    buffer.px[0] = 0xff000008;
+    if (screen.px[0] != beforeDirect || midp.needsTick ||
+        presented != 0xff000007 || midp.screen.px[0] != 0xff000007) {
+      throw StateError('GameCanvas presentation lost its flush snapshot');
+    }
     final conn = NetConn('http://localhost/')..isHttp = true;
     conn.close();
     await conn.runHttp(null);
