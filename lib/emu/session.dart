@@ -43,6 +43,9 @@ class EmuSession extends ChangeNotifier {
   Vm? vm;
   Midp? midp;
   Timer? _timer, _rmsT;
+  final Stopwatch _frameClock = Stopwatch()..start();
+  int _nextTick = 0;
+  int get _frameInterval => inst.fps <= 0 ? 16000 : (1000000 ~/ inst.fps).clamp(8000, 100000);
   static final Map<String, Future<void>> _rmsLoads = {};
   static final Map<String, Future<void>> _shotWrites = {};
   VoidCallback? _closeNet;
@@ -182,20 +185,39 @@ class EmuSession extends ChangeNotifier {
         _finish('Không khởi động được game: ${v.jtoString(e.obj)}', err: true);
         return;
       }
-      final ms = inst.fps <= 0 ? 16 : (1000 ~/ inst.fps).clamp(8, 100);
-      _timer = Timer.periodic(Duration(milliseconds: ms), (_) {
-        m.tick();
-        if (_pendingFrame && !_busy) {
-          _publish();
-        } else if (_pendingPip && !_busy && Pip.canSend) {
-          _publish(pipOnly: true);
-        }
-      });
+      m.onWork = _scheduleTick;
+      _scheduleTick();
       ready = true;
       _set('Đang chạy');
     } catch (e) {
       if (!_stopped) _finish('Không mở được game: $e', err: true);
     }
+  }
+
+  void _scheduleTick() {
+    final m = midp;
+    if (_stopped || m == null || _timer != null) return;
+    final localPending = _pendingFrame && !_busy && (_showLocal || _showPip);
+    final pipPending = _pendingPip && !_busy && _showPip;
+    if (!m.needsTick && !localPending && !pipPending) return;
+    final remaining = _nextTick - _frameClock.elapsedMicroseconds;
+    _timer = Timer(Duration(microseconds: remaining > 0 ? remaining : 0), () {
+      final now = _frameClock.elapsedMicroseconds;
+      final interval = _frameInterval;
+      // Keep the active cadence even if a callback runs a little late.
+      _nextTick = now - _nextTick >= interval ? now + interval : _nextTick + interval;
+      try {
+        if (m.needsTick) m.tick();
+        if (_pendingFrame && !_busy) {
+          _publish();
+        } else if (_pendingPip && !_busy && _showPip && Pip.canSend) {
+          _publish(pipOnly: true);
+        }
+      } finally {
+        _timer = null;
+        _scheduleTick();
+      }
+    });
   }
 
   void _publish({bool pipOnly = false}) {
@@ -212,6 +234,7 @@ class EmuSession extends ChangeNotifier {
     final local = _showLocal && !pipOnly;
     final pip = _showPip && Pip.canSend;
     _pendingPip = _showPip && !pip;
+    if (_pendingPip) _scheduleTick();
     if (!local && !pip) {
       return;
     }
@@ -229,6 +252,7 @@ class EmuSession extends ChangeNotifier {
       } else {
         img.dispose();
       }
+      _scheduleTick();
     });
   }
 

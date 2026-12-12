@@ -116,6 +116,7 @@ class NetConn {
       final rest = _hs.takeBytes();
       if (rest.isNotEmpty) input.add(rest);
       connected = true;
+      input.onReadable?.call();
       output.sink = (d) {
         if (!closed) s.add(d);
       };
@@ -188,6 +189,7 @@ class NetConn {
       _client?.close(force: true);
       _client = null;
       httpDone = true;
+      input.onReadable?.call();
       onClosed?.call();
       onClosed = null;
     }
@@ -242,6 +244,7 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
   final vm = midp.vm;
   final active = <NetConn>{};
   void track(NetConn c) {
+    c.input.onReadable = vm.signalExternalWork;
     active.add(c);
     c.onClosed = () => active.remove(c);
   }
@@ -296,7 +299,7 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
           throw vm.ex('java/io/IOException', c.err ?? 'Không kết nối được');
         }
         return o;
-      }, placeholder: o);
+      }, placeholder: o, wakeBySignal: true);
     }
     if (scheme == 'http' || scheme == 'https') {
       c.isHttp = true;
@@ -320,7 +323,7 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
     return vm.block(t, () => c.httpDone, () {
       if (c.failed) throw vm.ex('java/io/IOException', c.err);
       return f();
-    }, slots: slots);
+    }, slots: slots, wakeBySignal: true);
   }
 
   all('setRequestMethod', '(Ljava/lang/String;)V', (v, t, a) { nc(a[0]).method = ss(a[1]); return null; });
@@ -408,7 +411,7 @@ void Function() installNet(Midp midp, LocalProxy? proxy) {
     return vm.block(t, () => c.connected || c.failed, () {
       if (c.failed) throw v.ex('java/io/IOException', c.err ?? 'Không kết nối được');
       return null;
-    });
+    }, wakeBySignal: true);
   });
   vm.reg(SK, 'getInputStream', '()Ljava/io/InputStream;', (v, t, a) => streamObj('java/io/DataInputStream', nc(a[0]).input));
   vm.reg(SK, 'getOutputStream', '()Ljava/io/OutputStream;', (v, t, a) => streamObj('java/io/DataOutputStream', nc(a[0]).output));

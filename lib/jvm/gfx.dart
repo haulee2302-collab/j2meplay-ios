@@ -239,6 +239,14 @@ class Gfx {
     final x1 = math.min(math.min(dx + dw, cx + cw), s.w), y1 = math.min(math.min(dy + dh, cy + ch), s.h);
     if (x0 >= x1 || y0 >= y1) return;
     final sp = src.px, dp = s.px;
+    if (trans == 0 && !src.hasAlpha && !identical(sp, dp)) {
+      for (var y = y0; y < y1; y++) {
+        final dest = y * s.w;
+        final source = (sy + y - dy) * src.w + sx + x0 - dx;
+        dp.setRange(dest + x0, dest + x1, sp, source);
+      }
+      return;
+    }
     // Ánh xạ điểm đầu và bước nguồn một lần cho mỗi phép biến đổi.
     final stride = src.w;
     final (u0, v0, stepX, stepY) = switch (trans) {

@@ -128,10 +128,12 @@ class JThread {
   bool done = false, daemon = false, yieldReq = false, notified = false;
   bool Function()? _blocker;
   int? _sleepUntil;
+  bool _waitsForSignal = false;
   bool Function()? get blocker => _blocker;
   set blocker(bool Function()? value) {
     _blocker = value;
     _sleepUntil = null;
+    _waitsForSignal = false;
   }
   void Function()? onWake;
   dynamic retVal;
@@ -441,6 +443,13 @@ class Vm {
     t.yieldReq = true;
   }
 
+  bool _externalWork = false;
+
+  void signalExternalWork() {
+    _externalWork = true;
+    _wakeScheduler();
+  }
+
   void _wakeScheduler() {
     final wake = _schedulerWake;
     if (wake != null && !wake.isCompleted) wake.complete();
@@ -456,6 +465,7 @@ class Vm {
     }
 
     for (final t in threads) {
+      if (t._waitsForSignal) continue;
       final until = t._sleepUntil;
       // Monitor, join, I/O và các blocker chưa có tín hiệu riêng vẫn poll.
       sooner(until == null ? 8 : until - now);
@@ -484,6 +494,7 @@ class Vm {
     final sw = Stopwatch();
     while (!stopped) {
       sw..reset()..start();
+      _externalWork = false;
       var ran = false;
       // Luồng mới được nối cuối danh sách; xử lý ở vòng sau.
       final count = threads.length;
@@ -517,7 +528,9 @@ class Vm {
       threads.removeWhere((t) => t.done);
       _tickTimers();
       if (stopped) break;
-      if (ran) {
+      // If this slice ended with only Thread.sleep deadlines, go straight to
+      // the next deadline. A runnable or generic blocker still gets its normal yield.
+      if (_externalWork || (ran && threads.any((t) => t._sleepUntil == null && !t._waitsForSignal))) {
         await Future<void>.delayed(Duration(milliseconds: sw.elapsedMilliseconds < 12 ? 1 : 8));
       } else {
         await _waitForWork();
@@ -603,9 +616,10 @@ class Vm {
 
   /// Chặn luồng [t] đến khi [ready]; khi xong gọi [result] để thay giá trị trả về (đã đặt chỗ trên stack).
   /// [slots] = 2 cho long/double, 0 cho void.
-  dynamic block(JThread t, bool Function() ready, dynamic Function() result, {int slots = 1, dynamic placeholder = 0}) {
+  dynamic block(JThread t, bool Function() ready, dynamic Function() result, {int slots = 1, dynamic placeholder = 0, bool wakeBySignal = false}) {
     if (ready()) return result();
     t.blocker = ready;
+    t._waitsForSignal = wakeBySignal;
     t.yieldReq = true;
     t.onWake = () {
       try {

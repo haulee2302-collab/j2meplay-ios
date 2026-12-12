@@ -66,7 +66,11 @@ Future<void> main() async {
     final beforeHidden = screen.px[0];
     var viewing = false;
     midp.hasFrameConsumer = () => viewing;
+    midp.tick();
+    var work = 0;
+    midp.onWork = () => work++;
     vm.callSync(flush, [canvas]);
+    if (work != 0 || midp.needsTick) throw StateError('Hidden flush woke the presentation loop');
     buffer.px[0] = 0xff000002;
     vm.callSync(flushRegion, [canvas, 0, 0, 1, 1]);
     if (screen.px[0] != beforeHidden) throw StateError('Hidden flush copied pixels');
@@ -77,9 +81,20 @@ Future<void> main() async {
     viewing = true;
     buffer.px[0] = 0xff000004;
     vm.callSync(flush, [canvas]);
+    if (work != 1 || !midp.needsTick) throw StateError('Visible flush did not schedule presentation');
+    midp.tick();
+    if (midp.needsTick) throw StateError('Idle presentation kept requesting ticks');
     if (screen.px[0] != 0xff000004 || midp.screen.px[0] != 0xff000004) {
       throw StateError('Visible flush lost or overwritten by deferred pixels');
     }
+    buffer.px[0] = 0xff000005;
+    buffer.px[1] = 0xff000006;
+    vm.callSync(flushRegion, [canvas, -1, -1, 2, 2]);
+    if (screen.px[0] != 0xff000005 || screen.px[1] == 0xff000006) {
+      throw StateError('Partial flush did not clip to the displayed region');
+    }
+    vm.callSync(flushRegion, [canvas, 0, 0, 0, 1]);
+    if (screen.px[1] == 0xff000006) throw StateError('Empty flush changed the screen');
     final conn = NetConn('http://localhost/')..isHttp = true;
     conn.close();
     await conn.runHttp(null);

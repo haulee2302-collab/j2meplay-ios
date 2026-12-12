@@ -1,7 +1,7 @@
 import '../../lib/jvm/gfx.dart';
 
 void main() {
-  final src = Surface(5, 4);
+  final src = Surface(5, 4, hasAlpha: true);
   for (var i = 0; i < src.px.length; i++) {
     src.px[i] = ([0, 128, 255][i % 3] << 24) | (i * 712381 & 0xffffff);
   }
@@ -41,6 +41,14 @@ void main() {
         cases++;
       }
     }
+  }
+  final opaque = Surface(3, 2);
+  opaque.px.setAll(0, [0xff000001, 0xff000002, 0xff000003, 0xff000004, 0xff000005, 0xff000006]);
+  final clipped = Surface(3, 2, fill: 0xff000000);
+  (Gfx(clipped)..setClip(1, 0, 2, 2)).blit(opaque, 0, 0, 3, 2, 0, 0, 0);
+  if (clipped.px[0] != 0xff000000 || clipped.px[2] != 0xff000003 ||
+      clipped.px[3] != 0xff000000 || clipped.px[4] != 0xff000005) {
+    throw StateError('Opaque row copy ignored clipping or stride');
   }
   print('Gfx.blit: $cases cases passed');
   var polygons = 0;

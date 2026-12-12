@@ -65,6 +65,17 @@ Future<void> main() async {
     ready = true;
     await until(() => blocked.done);
 
+    var dataArrived = false;
+    final network = vm.newThread(method, []);
+    vm.block(network, () => dataArrived, () => null, slots: 0, wakeBySignal: true);
+    await Future<void>.delayed(const Duration(milliseconds: 12));
+    final alarmCount = alarms.length;
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+    check(alarms.length == alarmCount && !network.done, 'Signalled I/O still polls');
+    dataArrived = true;
+    vm.signalExternalWork();
+    await until(() => network.done);
+
     final shortSleep = vm.newThread(method, []);
     final deadline = vm.clock.elapsedMilliseconds + 40;
     sleep.native!(vm, shortSleep, [40, null]);

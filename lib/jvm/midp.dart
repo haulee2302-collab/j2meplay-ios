@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:image/image.dart' as im;
@@ -28,7 +29,15 @@ void _rdInit(dynamic self, dynamic stream, String enc) {
 class StreamIn {
   Uint8List b;
   int p = 0;
-  bool live = false, closed = false;
+  bool live = false;
+  bool _closed = false;
+  void Function()? onReadable;
+  bool get closed => _closed;
+  set closed(bool value) {
+    if (_closed == value) return;
+    _closed = value;
+    onReadable?.call();
+  }
   String? error;
   StreamIn(this.b);
   int get avail => b.length - p;
@@ -39,6 +48,7 @@ class StreamIn {
     n.setRange(rest, n.length, d);
     b = n;
     p = 0;
+    onReadable?.call();
   }
 }
 
@@ -95,7 +105,22 @@ class Midp {
   GlyphSet? Function(int px, bool bold)? glyphProvider;
 
   JObject? midlet, canvas, display;
-  bool repaintReq = true, dirty = false, destroyed = false;
+  bool _repaintReq = true, _dirty = false, destroyed = false;
+  void Function()? onWork;
+  bool get repaintReq => _repaintReq;
+  set repaintReq(bool value) {
+    _repaintReq = value;
+    if (value) onWork?.call();
+  }
+
+  bool get needsTick =>
+      (canvas != null && _repaintReq) || _dirty || _events.isNotEmpty || serial.isNotEmpty;
+
+  bool get dirty => _dirty;
+  set dirty(bool value) {
+    _dirty = value;
+    if (value) onWork?.call();
+  }
   int keyStates = 0, keyLatch = 0;
   final Map<String, _Rs> rms = {};
   void Function()? onRmsChanged;
@@ -191,6 +216,7 @@ class Midp {
     }
     _events.add((m, [o, ...args]));
     _dispatchEvent();
+    if (_events.isNotEmpty) onWork?.call();
   }
 
   void _dispatchEvent() {
@@ -212,14 +238,11 @@ class Midp {
       }
     }
     final c = canvas;
-    if (c != null && repaintReq && !_isGame(c)) {
+    if (c != null && repaintReq) {
       repaintReq = false;
-      _paintNow();
-    } else if (c != null && _isGame(c) && repaintReq) {
       // GameCanvas thường tự flushGraphics; vẫn gọi paint() nếu game ghi đè.
-      repaintReq = false;
-      final m = _m(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V');
-      if (m != null && m.native == null) _paintNow();
+      final paint = _m(c, 'paint(Ljavax/microedition/lcdui/Graphics;)V');
+      if (!_isGame(c) || (paint != null && paint.native == null)) _paintNow();
     }
     if (dirty) {
       dirty = false;
@@ -335,6 +358,7 @@ class Midp {
     _alertT = null;
     onScreen = null;
     onFrame = null;
+    onWork = null;
     hasFrameConsumer = null;
     _deferredGameCanvas = null;
     onExit = null;
@@ -418,7 +442,7 @@ class Midp {
       return null;
     });
     dynamic rd(JThread t, StreamIn x, int Function() needFn, dynamic Function() f, {int slots = 1}) =>
-        !x.live ? f() : vm.block(t, () => x.closed || x.avail >= needFn(), f, slots: slots);
+        !x.live ? f() : vm.block(t, () => x.closed || x.avail >= needFn(), f, slots: slots, wakeBySignal: x.onReadable != null);
     int u16(StreamIn x) => x.avail < 2 ? 2 : 2 + ((x.b[x.p] << 8) | x.b[x.p + 1]);
     int readInto(StreamIn x, JArray arr, int off, int len) {
       if (len == 0) return 0;
@@ -716,19 +740,41 @@ class Midp {
     vm.reg(GC, '<init>', '(Z)V', (v, t, a) => null);
     vm.reg(GC, 'getGraphics', '()Ljavax/microedition/lcdui/Graphics;', (v, t, a) =>
         v.box(GR, _G(Gfx(gcBuf(a[0])))));
-    void flush(dynamic o) {
+    void flush(dynamic o, int x, int y, int w, int h) {
+      final left = math.max(0, x), top = math.max(0, y);
+      final right = math.min(width, x + w), bottom = math.min(height, y + h);
+      if (left >= right || top >= bottom || w <= 0 || h <= 0) return;
       final buffer = gcBuf(o);
       if (hasFrameConsumer?.call() == false) {
         // Coalesce hidden flushes until a viewer or Canvas paint reads the screen.
         _deferredGameCanvas = buffer;
+        return;
       } else {
-        _deferredGameCanvas = null;
-        _screen.px.setAll(0, buffer.px);
+        if (left == 0 && right == width) {
+          if (top != 0 || bottom != height) {
+            screen.px.setRange(top * width, bottom * width, buffer.px, top * width);
+          } else {
+            _deferredGameCanvas = null;
+            _screen.px.setAll(0, buffer.px);
+          }
+        } else {
+          final dest = screen.px;
+          for (var row = top; row < bottom; row++) {
+            final offset = row * width;
+            dest.setRange(offset + left, offset + right, buffer.px, offset + left);
+          }
+        }
       }
       dirty = true;
     }
-    vm.reg(GC, 'flushGraphics', '()V', (v, t, a) { flush(a[0]); return null; });
-    vm.reg(GC, 'flushGraphics', '(IIII)V', (v, t, a) { flush(a[0]); return null; });
+    vm.reg(GC, 'flushGraphics', '()V', (v, t, a) {
+      flush(a[0], 0, 0, width, height);
+      return null;
+    });
+    vm.reg(GC, 'flushGraphics', '(IIII)V', (v, t, a) {
+      flush(a[0], i(a, 1), i(a, 2), i(a, 3), i(a, 4));
+      return null;
+    });
     vm.reg(GC, 'getKeyStates', '()I', (v, t, a) {
       final r = keyStates | keyLatch;
       keyLatch = 0;
@@ -752,7 +798,7 @@ class Midp {
     vm.reg(DP, 'getBestImageHeight', '(I)I', (v, t, a) => 32);
     vm.reg(DP, 'getColor', '(I)I', (v, t, a) => i(a, 1) == 1 || i(a, 1) == 3 ? 0 : 0xFFFFFF);
     vm.reg(DP, 'setCurrentItem', '(Ljavax/microedition/lcdui/Item;)V', (v, t, a) => null);
-    vm.reg(DP, 'callSerially', '(Ljava/lang/Runnable;)V', (v, t, a) { serial.add(a[1] as JObject); return null; });
+    vm.reg(DP, 'callSerially', '(Ljava/lang/Runnable;)V', (v, t, a) { serial.add(a[1] as JObject); onWork?.call(); return null; });
     vm.reg(DP, 'isColor', '()Z', (v, t, a) => 1);
     vm.reg(DP, 'numColors', '()I', (v, t, a) => 16777216);
     vm.reg(DP, 'numAlphaLevels', '()I', (v, t, a) => 256);
@@ -816,12 +862,13 @@ class Midp {
     Surface? decode(Uint8List b) {
       final d = im.decodeImage(b);
       if (d == null) return null;
-      final out = Surface(d.width, d.height, fill: 0, hasAlpha: true);
+      final hasAlpha = d.hasAlpha;
+      final out = Surface(d.width, d.height, fill: 0, hasAlpha: hasAlpha);
       for (var y = 0; y < d.height; y++) {
         for (var x = 0; x < d.width; x++) {
           final p = d.getPixel(x, y);
           final r = (p.rNormalized * 255).round(), g = (p.gNormalized * 255).round(), bl = (p.bNormalized * 255).round();
-          final al = d.hasAlpha ? (p.aNormalized * 255).round() : 255;
+          final al = hasAlpha ? (p.aNormalized * 255).round() : 255;
           out.px[y * d.width + x] = (al << 24) | (r << 16) | (g << 8) | bl;
         }
       }
@@ -891,7 +938,7 @@ class Midp {
       final d = (a[0] as JArray).data;
       final w = i(a, 1), h = i(a, 2);
       final al = i(a, 3) != 0;
-      final out = Surface(w, h, fill: 0, hasAlpha: al);
+      final out = Surface(w, h, fill: al ? 0 : 0xff000000, hasAlpha: al);
       for (var k = 0; k < w * h && k < d.length; k++) {
         final c = (d[k] as int) & 0xFFFFFFFF;
         out.px[k] = al ? c : (0xFF000000 | c);
