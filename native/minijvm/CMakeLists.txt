@@ -24,9 +24,11 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c" CONTENT "@vm_init_source@" @ONLY)
   list(REMOVE_ITEM sources "${vm_init}")
   list(APPEND sources "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c")
+else()
+  list(APPEND sources "${vm}/utils/sljit/sljitLir.c")
 endif()
 add_library(j2meplay_minijvm STATIC
-  FrameSink.c ${sources} "${vm}/utils/sljit/sljitLir.c" "${vm}/utils/mimalloc/src/static.c"
+  FrameSink.c ${sources} "${vm}/utils/mimalloc/src/static.c"
 )
 set_target_properties(j2meplay_minijvm PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
 target_include_directories(j2meplay_minijvm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${vm}/jvm" "${vm}/utils"
