@@ -2,7 +2,7 @@
 function(j2meplay_legacy_library runtime_sources runtime_root)
   set(sources "${${runtime_sources}}")
   foreach(relative java/lang/System java/lang/String java/io/FileOutputStream
-      java/io/ByteArrayOutputStream java/net/InetAddress)
+      java/io/ByteArrayOutputStream java/net/InetAddress java/security/MessageDigest)
     set(path "${runtime_root}/java/${relative}.java")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${path}")
     file(READ "${path}" java)
@@ -16,7 +16,15 @@ function(j2meplay_legacy_library runtime_sources runtime_root)
     }]=])
     elseif(relative STREQUAL "java/lang/String")
       set(marker "    public static String format(String fmt, Object... args) {")
-      set(addition [=[    public static String format(java.util.Locale locale, String format, Object... args) {
+      set(addition [=[    public String toLowerCase(java.util.Locale locale) {
+        String language = locale.getLanguage();
+        if ("tr".equals(language) || "az".equals(language)) {
+            return replace('I', '\u0131').replace('\u0130', 'i').toLowerCase();
+        }
+        return toLowerCase();
+    }
+
+    public static String format(java.util.Locale locale, String format, Object... args) {
         java.util.Formatter formatter = new java.util.Formatter(locale);
         try {
             return formatter.format(locale, format, args).toString();
@@ -39,6 +47,11 @@ function(j2meplay_legacy_library runtime_sources runtime_root)
       set(addition [=[    public static InetAddress getLocalHost() throws UnknownHostException {
         return getByName("127.0.0.1");
     }]=])
+    elseif(relative STREQUAL "java/security/MessageDigest")
+      set(marker "            switch (algorithm) {")
+      set(addition [=[            if ("SHA-256".equalsIgnoreCase(algorithm) || "SHA256".equalsIgnoreCase(algorithm)) {
+                return new org.mini.crypt.Sha256();
+            }]=])
     endif()
 
     string(FIND "${java}" "${marker}" index)

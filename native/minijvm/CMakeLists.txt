@@ -70,7 +70,7 @@ foreach(path jvm/jit jvm/class_load jvm/interpreter utils/utf8_string)
 endforeach()
 include(EmbeddedNetwork.cmake)
 add_library(j2meplay_minijvm STATIC
-  FrameSink.c PlayScreen.c NativeProxy.c ${sources} "${vm}/utils/mimalloc/src/static.c"
+  FrameSink.c PlayScreen.c NativeProxy.c RuntimeSecurity.c ${sources} "${vm}/utils/mimalloc/src/static.c"
 )
 set_target_properties(j2meplay_minijvm PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
 target_include_directories(j2meplay_minijvm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${vm}/jvm" "${vm}/utils"
@@ -114,6 +114,8 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
   j2meplay_runtime_compatibility(runtime_java "${runtime}")
   include(LegacyLibrary.cmake)
   j2meplay_legacy_library(runtime_java "${runtime}")
+  file(GLOB_RECURSE runtime_security CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/*.java")
+  list(APPEND runtime_java ${runtime_security})
   set(javac_args "${CMAKE_CURRENT_BINARY_DIR}/runtime-sources.txt")
   string(REPLACE ";" "\"\n\"" runtime_java_quoted "${runtime_java}")
   file(GENERATE OUTPUT "${javac_args}" CONTENT "\"${runtime_java_quoted}\"\n")

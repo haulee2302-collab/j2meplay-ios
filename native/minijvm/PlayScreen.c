@@ -1,5 +1,6 @@
 #include "PlayScreen.h"
 #include "FrameSink.h"
+#include "RuntimeSecurity.h"
 #include "jvm_util.h"
 #include "spinlock.h"
 
@@ -352,5 +353,6 @@ int jp_play_screen_register(MiniJVM *vm, JpPlayScreen *screen) {
     screens = screen;
     spin_unlock(&lock);
     native_reg_lib(vm, methods, sizeof(methods) / sizeof(methods[0]));
+    jp_runtime_security_register(vm);
     return 1;
 }
