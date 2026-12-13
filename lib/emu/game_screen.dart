@@ -133,7 +133,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
   Future<void> _openPip() async {
     if (_openingPip || !s.ready) return;
     setState(() { menu = false; _openingPip = true; });
-    final started = await Pip.open(_inst.id, s.primePip);
+    final started = await Pip.open(_inst.id, s.primePip, onRelease: s.resume);
     if (!mounted) return;
     setState(() => _openingPip = false);
     if (!started) {

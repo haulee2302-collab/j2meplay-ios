@@ -57,6 +57,12 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
       result(AVPictureInPictureController.isPictureInPictureSupported())
     case "setup":
       DispatchQueue.main.async { result(p.setup()) }
+    case "texture":
+      let id = (call.arguments as? NSNumber)?.int64Value
+      DispatchQueue.main.async {
+        p.selectTexture(id)
+        result(nil)
+      }
     case "frame":
       guard let args = call.arguments as? [String: Any],
             let data = args["data"] as? FlutterStandardTypedData,
@@ -88,6 +94,7 @@ public class JpPipPlugin: NSObject, FlutterPlugin {
 @available(iOS 15.0, *)
 final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
   private var displayLayer: AVSampleBufferDisplayLayer?
+  private var frameOutput: PipFrameOutput?
   private var hostView: UIView?
   private var pixelPool: CVPixelBufferPool?
   private var poolWidth = 0, poolHeight = 0
@@ -165,6 +172,9 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
     win.insertSubview(host, at: 0)
     hostView = host
     displayLayer = layer
+    let output = PipFrameOutput(layer: layer)
+    frameOutput = output
+    JpPipFrames.attach(output)
     let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
     let c = AVPictureInPictureController(contentSource: source)
     c.delegate = self
@@ -182,6 +192,9 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
     finishStart(false)
     pip?.stopPictureInPicture()
     pip = nil
+    JpPipFrames.attach(nil)
+    frameOutput?.stop()
+    frameOutput = nil
     displayLayer?.removeFromSuperlayer()
     displayLayer = nil
     pixelPool = nil
@@ -191,10 +204,13 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
     hostView = nil
   }
 
+  func selectTexture(_ id: Int64?) {
+    frameOutput?.selectTexture(id)
+  }
+
   func push(_ data: Data, _ w: Int, _ h: Int, bgra: Bool) {
-    guard let layer = displayLayer, w > 0, h > 0, data.count >= w * h * 4 else { return }
-    if layer.status == .failed { layer.flush() }
-    guard layer.isReadyForMoreMediaData else { return }
+    guard let output = frameOutput, (1...4096).contains(w), (1...4096).contains(h),
+          data.count >= w * h * 4 else { return }
     if pixelPool == nil || poolWidth != w || poolHeight != h {
       let attrs: [String: Any] = [
         kCVPixelBufferWidthKey as String: w,
@@ -234,18 +250,7 @@ final class PipImpl: NSObject, AVPictureInPictureControllerDelegate, AVPictureIn
       }
     }
     CVPixelBufferUnlockBaseAddress(buf, [])
-    var fmt: CMVideoFormatDescription?
-    CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buf, formatDescriptionOut: &fmt)
-    guard let desc = fmt else { return }
-    var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
-    var sample: CMSampleBuffer?
-    CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buf, formatDescription: desc, sampleTiming: &timing, sampleBufferOut: &sample)
-    guard let sb = sample else { return }
-    if let arr = CMSampleBufferGetSampleAttachmentsArray(sb, createIfNecessary: true), CFArrayGetCount(arr) > 0 {
-      let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, 0), to: CFMutableDictionary.self)
-      CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(), Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
-    }
-    layer.enqueue(sb)
+    output.offer(buf, textureId: nil)
   }
 
   // MARK: AVPictureInPictureSampleBufferPlaybackDelegate

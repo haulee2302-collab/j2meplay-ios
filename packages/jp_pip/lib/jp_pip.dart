@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter/services.dart';
 
 /// Cầu nối tới AVPictureInPictureController (iOS 15+).
@@ -35,6 +33,8 @@ class JpPip {
       await _ch.invokeMethod('frame', {'data': pixels, 'w': w, 'h': h, 'bgra': bgra});
     } catch (_) {}
   }
+
+  static Future<void> selectTexture(int? id) => _ch.invokeMethod<void>('texture', id);
 
   static void onStopped(void Function() callback) {
     _ch.setMethodCallHandler((call) async {

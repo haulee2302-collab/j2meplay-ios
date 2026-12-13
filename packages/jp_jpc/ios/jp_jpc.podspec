@@ -10,6 +10,7 @@ Pod::Spec.new do |s|
   s.public_header_files = 'Classes/**/*.h'
   s.libraries = 'z'
   s.dependency 'Flutter'
+  s.dependency 'jp_pip'
   s.frameworks = 'Metal', 'CoreVideo', 'CoreText', 'CoreGraphics', 'UIKit'
   s.platform = :ios, '12.0'
   if File.file?(File.join(__dir__, 'MiniJvm/libj2meplay_minijvm.a'))

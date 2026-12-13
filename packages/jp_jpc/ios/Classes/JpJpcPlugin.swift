@@ -3,6 +3,7 @@ import UIKit
 import Metal
 import CoreVideo
 import CoreText
+import jp_pip
 
 private enum JpcError: Error {
     case invalid(String)
@@ -35,7 +36,11 @@ private final class LocalTexture {
     private let allocationLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: 4] as CFDictionary
     private var writable: CVPixelBuffer?
     private(set) var stride = 0
-    var onFrame: (() -> Void)?
+    var onFrame: ((CVPixelBuffer) -> Void)?
+    var onFlutterFrame: (() -> Void)?
+    private let viewLock = NSLock()
+    private var flutterVisible = false
+    private var notificationPending = false
 
     init(width: Int, height: Int) throws {
         let attributes: [String: Any] = [
@@ -78,7 +83,33 @@ private final class LocalTexture {
         CVPixelBufferUnlockBaseAddress(pixel, [])
         if publish {
             texture.publish(pixel)
-            onFrame?()
+            onFrame?(pixel)
+            requestFlutterFrame()
+        }
+    }
+
+    func setFlutterVisible(_ visible: Bool) {
+        viewLock.lock()
+        flutterVisible = visible
+        viewLock.unlock()
+        if visible { requestFlutterFrame() }
+    }
+
+    private func requestFlutterFrame() {
+        viewLock.lock()
+        guard flutterVisible, !notificationPending else {
+            viewLock.unlock()
+            return
+        }
+        notificationPending = true
+        viewLock.unlock()
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.viewLock.lock()
+            self.notificationPending = false
+            let visible = self.flutterVisible
+            self.viewLock.unlock()
+            if visible { self.onFlutterFrame?() }
         }
     }
 }
@@ -180,6 +211,7 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
             if let args = call.arguments as? [Int], args.count == 2,
                let midlet = nativeSession(args[0]), !midlet.stopping {
                 jp_play_screen_visible(midlet.screen, args[1] == 0 ? 0 : 1)
+                midlet.texture.setFlutterVisible(args[1] == 1)
             }
             result(nil)
         case "nativeInput":
@@ -237,6 +269,7 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                                 case .success(let output):
                                     if let pixel = output.pixel {
                                         session.texture.publish(pixel)
+                                        JpPipFrames.offer(pixel, textureId: id)
                                         self.registry.textureFrameAvailable(id)
                                     }
                                     result([output.width, output.height, output.pixel != nil] as [Any])
@@ -250,16 +283,18 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                     DispatchQueue.main.async { result(self.failure(error)) }
                 }
             }
-        case "pipFrame":
-            guard let id = (call.arguments as? NSNumber)?.int64Value,
-                  let buffer = sessions[id]?.texture.copyPixelBuffer()?.takeRetainedValue() else {
-                result(nil)
-                return
+        case "primePipTexture":
+            guard let id = (call.arguments as? NSNumber)?.int64Value else { result(nil); return }
+            var texture = sessions[id]?.texture
+#if JP_MINIJVM
+            if let midlet = nativeMidlets[id], !midlet.stopping {
+                texture = midlet.texture.texture
             }
-            DispatchQueue.global(qos: .userInitiated).async {
-                let frame = Self.copyPipFrame(buffer)
-                DispatchQueue.main.async { result(frame) }
+#endif
+            if let pixel = texture?.copyPixelBuffer()?.takeRetainedValue() {
+                JpPipFrames.offer(pixel, textureId: id)
             }
+            result(nil)
         case "close":
             if let id = (call.arguments as? NSNumber)?.int64Value,
                sessions.removeValue(forKey: id) != nil {
@@ -269,25 +304,6 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
         default:
             result(FlutterMethodNotImplemented)
         }
-    }
-
-    private static func copyPipFrame(_ buffer: CVPixelBuffer) -> [Any]? {
-        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return nil }
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
-        let width = CVPixelBufferGetWidth(buffer)
-        let height = CVPixelBufferGetHeight(buffer)
-        let stride = CVPixelBufferGetBytesPerRow(buffer)
-        let rowBytes = width * 4
-        var data = Data(count: rowBytes * height)
-        data.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
-            guard let dest = bytes.baseAddress else { return }
-            for y in 0..<height {
-                dest.advanced(by: y * rowBytes).copyMemory(from: base.advanced(by: y * stride),
-                                                          byteCount: rowBytes)
-            }
-        }
-        return [width, height, FlutterStandardTypedData(bytes: data)]
     }
 
     private func failure(_ error: Error) -> FlutterError {
@@ -1228,12 +1244,11 @@ private extension JpJpcPlugin {
             }
             let midlet = NativeMidlet(id: id, texture: local, screen: screen)
             nativeMidlets[id] = midlet
-            local.onFrame = { [weak self, weak midlet] in
-                DispatchQueue.main.async { [weak self, weak midlet] in
-                    guard let self = self, let midlet = midlet, self.nativeMidlets[id] === midlet,
-                          !midlet.stopping else { return }
-                    self.registry.textureFrameAvailable(id)
-                }
+            local.onFrame = { pixel in JpPipFrames.offer(pixel, textureId: id) }
+            local.onFlutterFrame = { [weak self, weak midlet] in
+                guard let self = self, let midlet = midlet, self.nativeMidlets[id] === midlet,
+                      !midlet.stopping else { return }
+                self.registry.textureFrameAvailable(id)
             }
             nativeQueue.async { [self, midlet] in
                 let code = autoreleasepool {

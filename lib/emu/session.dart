@@ -109,7 +109,7 @@ class EmuSession extends ChangeNotifier {
   int? _nativeId;
   Timer? _nativeTimer;
   bool _nativePolling = false;
-  bool? _nativeVisible;
+  int? _nativeView;
   final Set<int> _nativeHeld = {};
   final Set<void Function(String?, String, String?)> nativeScreenKeyTargets = {};
   Map<String, Object?>? nativeScreen;
@@ -157,11 +157,12 @@ class EmuSession extends ChangeNotifier {
   void _syncNativeView() {
     final id = _nativeId;
     if (id == null) return;
-    final visible = _showLocal || _showPip;
-    if (visible != _nativeVisible) {
-      _nativeVisible = visible;
-      _nativeCall('nativeVisible', [id, visible ? 1 : 0]);
-      if (!visible) {
+    final showLocal = _showLocal;
+    final view = showLocal ? 1 : (_showPip ? 2 : 0);
+    if (view != _nativeView) {
+      _nativeView = view;
+      _nativeCall('nativeVisible', [id, view]);
+      if (!showLocal) {
         for (final code in _nativeHeld) {
           _nativeCall('nativeInput', [id, 4, code, 0]);
         }
@@ -169,13 +170,13 @@ class EmuSession extends ChangeNotifier {
       }
       _scheduleNativePoll();
     }
-    frame.value = ready && _showLocal ? id : null;
+    frame.value = ready && showLocal ? id : null;
   }
 
   void _scheduleNativePoll() {
     if (_stopped || _nativeId == null || _nativePolling) return;
     _nativeTimer?.cancel();
-    final interval = _showPip ? 67 : (_showLocal ? 100 : 1000);
+    final interval = _showLocal ? 100 : 1000;
     _nativeTimer = Timer(Duration(milliseconds: interval), _pollNative);
   }
 
@@ -206,7 +207,6 @@ class EmuSession extends ChangeNotifier {
         notifyListeners();
       }
       _syncNativeView();
-      if (_showPip && Pip.canSend) await primePip();
     } catch (error) {
       if (!_stopped) _finish('Lỗi miniJVM: $error', err: true);
     } finally {
@@ -274,14 +274,9 @@ class EmuSession extends ChangeNotifier {
 
   Future<void> primePip() async {
     final id = _nativeId;
-    if (id != null) {
-      _syncNativeView();
-      final pixels = await _textureChannel.invokeMethod<Uint8List>('nativePixels', id);
-      if (pixels == null || _nativeId != id) throw StateError('Chưa có hình miniJVM');
-      await Pip.send(inst.id, pixels, inst.width, inst.height, bgra: true);
-      _scheduleNativePoll();
-      return;
-    }
+    if (id == null || _stopped) throw StateError('Chưa có hình miniJVM');
+    await Pip.useTexture(inst.id, id);
+    _syncNativeView();
   }
 
   void resume() => _syncNativeView();

@@ -87,16 +87,11 @@ class GameConnection extends ChangeNotifier implements KeyTarget {
   bool get hasLiveFrame => firstFrame && hasFrame;
 
   Future<void> sendPipFrame(String target) async {
-    if (_stopped || !hasLiveFrame || !Pip.wants(target) || !Pip.canSend) return;
+    if (_stopped || !hasLiveFrame || !Pip.wants(target)) return;
     final epoch = _renderEpoch;
-    final metal = _metalReady ? _metal : null;
-    if (metal != null) {
-      final frame = await metal.pipFrame();
-      if (frame != null && !_stopped && epoch == _renderEpoch && identical(metal, _metal)) {
-        await Pip.send(target, frame.pixels, frame.width, frame.height, bgra: true);
-      }
-      return;
-    }
+    final texture = textureId;
+    await Pip.useTexture(target, texture);
+    if (texture != null || _stopped || epoch != _renderEpoch || !Pip.canSend) return;
     final image = frameImage.value?.clone();
     if (image == null) return;
     try {
