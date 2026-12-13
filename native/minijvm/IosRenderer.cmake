@@ -60,10 +60,13 @@ string(REPLACE "    return g_colorSpace;"
   "    CGColorSpaceRef result = g_colorSpace;\n    spin_unlock(&g_track_lock);\n    return result;"
   render_source "${render_source}")
 
+include("${CMAKE_CURRENT_LIST_DIR}/IosRenderResources.cmake")
+
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/JpIosRenderer.m" CONTENT [=[
 #include "IosRenderer.h"
 #include "PlayScreen.h"
 #include "j2me_render.h"
+#include <limits.h>
 
 s64 g_native_extra_heap;
 

@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:j2meplay/emu/game_screen.dart';
+import 'package:j2meplay/emu/kbd.dart';
+import 'package:j2meplay/emu/native_screen.dart';
 import 'package:j2meplay/emu/session.dart';
 import 'package:j2meplay/emu/store.dart';
 import 'package:j2meplay/screens/emulator.dart';
@@ -96,6 +98,11 @@ void main() {
 
     final start =
         find.descendant(of: stoppedCard, matching: find.text('Khởi động'));
+    expect(
+      find.descendant(
+          of: stoppedCard, matching: find.byTooltip('Phát hình live tại thẻ')),
+      findsOneWidget,
+    );
     await _tapVisible(tester, start);
     await _waitFor(tester, find.textContaining('miniJVM yêu cầu iOS'));
     expect(startedInForeground, isFalse);
@@ -144,6 +151,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.widget<LocalSyncScreen>(find.byType(LocalSyncScreen)).ids,
         ['game0']);
+    await tester.tap(find.byTooltip('Bàn phím iOS'));
+    await tester.pump();
+    expect(tester.state<HiddenKeyboardState>(find.byType(HiddenKeyboard))
+        .focus.hasFocus, isTrue);
+    await tester.tap(find.byTooltip('Bàn phím iOS'));
+    await tester.pump();
+    expect(tester.state<HiddenKeyboardState>(find.byType(HiddenKeyboard))
+        .focus.hasFocus, isFalse);
     tester.state<NavigatorState>(find.byType(Navigator)).pop();
     await tester.pumpAndSettle();
     scroll.jumpTo(0);
@@ -151,5 +166,38 @@ void main() {
     expect(floating, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
+  });
+
+  testWidgets('Bàn phím iOS tập trung ô nhập MIDP và thay ô khi đổi form', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final session = EmuSession(LocalInstance(
+        'login', 'Login', 'game.jar', 240, 320, 30, false, false, 0));
+    Map<String, Object?> textBox(int id, String text) => {
+      'id': id, 'kind': 'textbox', 'title': 'Tài khoản',
+      'items': [{'text': text, 'constraints': 0, 'max': 40}],
+    };
+    session.nativeScreen = textBox(1, 'Tài khoản cũ');
+    EmuRuntime.sessions[session.inst.id] = session;
+    addTearDown(() {
+      EmuRuntime.sessions.remove(session.inst.id);
+      session.dispose();
+    });
+
+    await tester.pumpWidget(const MaterialApp(home: LocalSyncScreen(ids: ['login'])));
+    await tester.pumpAndSettle();
+    final field = find.descendant(
+        of: find.byType(NativeMidpScreenView), matching: find.byType(TextField));
+    await tester.tap(find.byTooltip('Bàn phím iOS'));
+    await tester.pump();
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    await tester.enterText(field, 'Thử nhập');
+    expect(tester.widget<TextField>(field).controller!.text, 'Thử nhập');
+
+    session.nativeScreen = textBox(2, 'Tài khoản mới');
+    EmuRuntime.changed.value++;
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(TextField, 'Tài khoản mới'), findsOneWidget);
+    expect(find.text('Thử nhập'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

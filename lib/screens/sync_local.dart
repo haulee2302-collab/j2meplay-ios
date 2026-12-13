@@ -1,8 +1,9 @@
-import '../emu/native_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../emu/frame_view.dart';
+import '../emu/kbd.dart';
+import '../emu/native_screen.dart';
 import '../emu/session.dart';
 import '../game/connection.dart';
 import '../game/keypad.dart';
@@ -26,6 +27,8 @@ class LocalSyncScreen extends StatefulWidget {
 
 class _LocalSyncScreenState extends State<LocalSyncScreen> {
   final Set<String> selected = {};
+  final _iosKeyboard = GlobalKey<HiddenKeyboardState>();
+  final _screenKeys = <EmuSession, ({Object? revision, GlobalKey<NativeMidpScreenViewState> key})>{};
   String mainId = '', activeId = '';
   bool groupPad = false, selectedOnly = false, controlSmall = false, showInfo = false, sidebar = false, mainKeypad = false;
   int smallSize = 210;
@@ -56,7 +59,12 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
     super.dispose();
   }
 
-  void _tick() { if (mounted) setState(() {}); }
+  void _tick() {
+    if (!mounted) return;
+    _screenKeys.removeWhere((session, _) => session.stopped);
+    if (sessions.isEmpty) _iosKeyboard.currentState?.focus.unfocus();
+    setState(() {});
+  }
 
   void _save() {
     _p?.setBool('sync_control_small', controlSmall);
@@ -73,6 +81,44 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
   }
 
   late final MultiKeyTarget _mainTarget = MultiKeyTarget(() => _targets(mainId).map((s) => s.keys).toList());
+
+  List<EmuSession> _typingTargets() {
+    final targets = _targets(mainId.isNotEmpty ? mainId : activeId);
+    if (targets.isNotEmpty) return targets;
+    final all = sessions;
+    return all.isEmpty ? [] : [all.first];
+  }
+
+  void _toggleIosKeyboard() {
+    final keyboard = _iosKeyboard.currentState;
+    if (keyboard?.focus.hasFocus == true) {
+      keyboard!.toggle();
+      return;
+    }
+    final targets = _typingTargets();
+    if (targets.isEmpty) return;
+    if (targets.length == 1 && _screenKeys[targets.single]?.key.currentState?.focusText() == true) {
+      return;
+    }
+    keyboard?.toggle();
+  }
+
+  void _typeCharacter(String character) {
+    for (final session in _typingTargets()) {
+      final form = _screenKeys[session]?.key.currentState;
+      if (form?.editFromKeypad(character, defaultField: true) != true) {
+        session.typeChar(character);
+      }
+    }
+  }
+
+  void _typeKey(String key) {
+    for (final session in _typingTargets()) {
+      final form = _screenKeys[session]?.key.currentState;
+      if (key == 'BACKSPACE' && form?.editFromKeypad(null, defaultField: true) == true) continue;
+      session.keys.key(key, 'press');
+    }
+  }
 
   void _touch(EmuSession s, String phase, Offset p, Size size) {
     final id = s.inst.id;
@@ -110,6 +156,14 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
 
   double m(double v, double lo, double hi) => v < lo ? lo : (v > hi ? hi : v);
 
+  GlobalKey<NativeMidpScreenViewState> _formKey(EmuSession session, Object? revision) {
+    final current = _screenKeys[session];
+    if (current != null && current.revision == revision) return current.key;
+    final key = GlobalKey<NativeMidpScreenViewState>();
+    _screenKeys[session] = (revision: revision, key: key);
+    return key;
+  }
+
   Widget _screen(EmuSession s) {
     final inst = s.inst;
     return AspectRatio(
@@ -133,7 +187,13 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
                     child: EmuFramePixels(s),
                   ),
                 if (s.nativeScreen case final screen?)
-                  Positioned.fill(child: NativeMidpScreenView(key: ValueKey(screen['id']), session: s, screen: screen)),
+                  Positioned.fill(
+                    child: NativeMidpScreenView(
+                      key: _formKey(s, screen['id']),
+                      session: s,
+                      screen: screen,
+                    ),
+                  ),
                 if ((s.frame.value == null && !s.hasMidpScreen) || s.error)
                   Container(
                     color: Jp.surface,
@@ -378,7 +438,16 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
                   Text('Xem tất cả', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: _navy)),
                   Text('${all.length} giả lập · đã chọn ${selected.length}', maxLines: 1, style: TextStyle(fontSize: 11, color: _mutedC)),
                 ])),
-                if (controlSmall) IconButton(onPressed: () => setState(() => groupPad = !groupPad), icon: JpIcon(JpIcons.toolKeyboard, color: groupPad ? Jp.primary : _navy)),
+                IconButton(
+                  tooltip: 'Bàn phím iOS',
+                  onPressed: all.isEmpty ? null : _toggleIosKeyboard,
+                  icon: JpIcon(JpIcons.toolKeyboard, color: _navy),
+                ),
+                if (controlSmall) IconButton(
+                  tooltip: 'Phím giả lập',
+                  onPressed: () => setState(() => groupPad = !groupPad),
+                  icon: Icon(Icons.dialpad, color: groupPad ? Jp.primary : _navy),
+                ),
                 IconButton(onPressed: () => setState(() => sidebar = true), icon: JpIcon(JpIcons.tune, color: _navy)),
               ]),
             ),
@@ -402,16 +471,22 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
           if (mainList.isNotEmpty)
             Positioned.fill(
               child: SafeArea(
-                child: Align(
+                child: LayoutBuilder(builder: (_, box) => Align(
                   alignment: Alignment.center,
-                  child: Transform.translate(offset: floatDelta, child: _mainCard(mainList.first, screenW - 10, MediaQuery.of(context).size.height - topInset(context) - 70 - MediaQuery.of(context).padding.bottom)),
-                ),
+                  child: Transform.translate(offset: floatDelta,
+                    child: _mainCard(mainList.first, box.maxWidth - 10, box.maxHeight - 54)),
+                )),
               ),
             ),
           if (sidebar) ...[
             Positioned.fill(child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: () => setState(() => sidebar = false), child: Container(color: const Color(0x33000000)))),
             _sidebar(all),
           ],
+          Positioned(
+            left: 0,
+            bottom: 0,
+            child: HiddenKeyboard(key: _iosKeyboard, onChar: _typeCharacter, onKey: _typeKey),
+          ),
         ]),
       ),
     );

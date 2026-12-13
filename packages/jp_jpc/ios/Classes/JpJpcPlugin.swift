@@ -95,6 +95,10 @@ private final class LocalTexture {
         if visible { requestFlutterFrame() }
     }
 
+    func trimUnusedBuffers() {
+        CVPixelBufferPoolFlush(pool, .excessBuffers)
+    }
+
     private func requestFlutterFrame() {
         viewLock.lock()
         guard flutterVisible, !notificationPending else {
@@ -160,7 +164,26 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
 
     private init(registry: FlutterTextureRegistry) {
         self.registry = registry
+        super.init()
+#if JP_MINIJVM
+        NotificationCenter.default.addObserver(self, selector: #selector(onMemoryWarning),
+            name: UIApplication.didReceiveMemoryWarningNotification, object: nil)
+#endif
     }
+
+#if JP_MINIJVM
+    @objc private func onMemoryWarning() {
+        let midlets = Array(nativeMidlets.values)
+        for midlet in midlets {
+            midlet.texture.trimUnusedBuffers()
+        }
+        DispatchQueue.global(qos: .utility).async {
+            for midlet in midlets {
+                jp_ios_request_memory_reclaim(midlet.screen)
+            }
+        }
+    }
+#endif
 
     public static func register(with registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "jp_jpc", binaryMessenger: registrar.messenger())

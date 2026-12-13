@@ -44,7 +44,7 @@ list(APPEND sources "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c")
 file(READ "${vm}/jvm/jit.h" jit_header)
 string(REPLACE "#define JIT_ENABLE 01" "#define JIT_ENABLE 0" jit_header "${jit_header}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jit.h" CONTENT "@jit_header@" @ONLY)
-foreach(path jvm/jit jvm/class_load jvm/interpreter utils/utf8_string)
+foreach(path jvm/jit jvm/class_load jvm/interpreter jvm/garbage utils/utf8_string)
   get_filename_component(module "${path}" NAME)
   set(original "${vm}/${path}.c")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
@@ -63,6 +63,18 @@ foreach(path jvm/jit jvm/class_load jvm/interpreter utils/utf8_string)
     while (pInput < end) {
         s32 utfbytes = enc_get_utf8_size(pInput);
         if (utfbytes < 1 || utfbytes > end - pInput) {]=] java_core "${java_core}")
+  elseif(module STREQUAL "garbage")
+    # Immix already checks its own VM heap below. Aggregate native allocations
+    # from other running games should not make every Immix collector run.
+    string(REPLACE "s32 overload = pri_alloc_should_gc();"
+      "s32 overload = !collector->immix_heap && pri_alloc_should_gc();"
+      java_core "${java_core}")
+    string(APPEND java_core [=[
+
+void jp_vm_request_collection(MiniJVM *jvm) {
+    _gc_request_collection_async(jvm, IMMIX_GC_EXPLICIT, 0);
+}
+]=])
   endif()
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${module}.c" CONTENT "@java_core@" @ONLY)
   list(REMOVE_ITEM sources "${original}")

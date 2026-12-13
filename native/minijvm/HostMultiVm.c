@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { session_count = 6 };
+enum { session_count = 8 };
 typedef struct {
     MiniJVM *vm;
     JpPlayScreen *screen;
@@ -89,6 +89,11 @@ int main(int argc, char **argv) {
         }
         jp_play_input_post(session->screen, 3, 0, 0, 49 + i);
         jp_play_input_post(session->screen, 0, i + 20, i + 40, 0);
+    }
+
+    // Start the guest threads together after all eight VMs are initialized.
+    for (int i = 0; result == 0 && i < session_count; ++i) {
+        Session *session = &sessions[i];
         if (thrd_create(&session->thread, run, session) != thrd_success) {
             result = 1;
             break;

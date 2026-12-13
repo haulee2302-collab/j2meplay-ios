@@ -29,5 +29,6 @@ void jp_play_input_post(JpPlayScreen *screen, int32_t type, int32_t x, int32_t y
 int32_t jp_ios_session_run(const char *resources, const char *jar, const char *save_root,
                            int32_t fps, int32_t sound, JpIosTexture texture, JpPlayScreen *screen);
 void jp_play_screen_visible(JpPlayScreen *screen, int32_t visible);
+void jp_ios_request_memory_reclaim(JpPlayScreen *screen);
 
 #endif

@@ -13,6 +13,15 @@ static pthread_mutex_t lifecycle = PTHREAD_MUTEX_INITIALIZER;
 static unsigned int active_vms;
 static int allocator_ready;
 
+void jp_vm_request_collection(MiniJVM *vm);
+
+void jp_ios_request_memory_reclaim(JpPlayScreen *screen) {
+    // Keep the VM alive until the asynchronous collection request is queued.
+    pthread_mutex_lock(&lifecycle);
+    jp_vm_request_collection(jp_play_screen_active_vm(screen));
+    pthread_mutex_unlock(&lifecycle);
+}
+
 static MiniJVM *create_vm(char *boot, char *classpath, const char *save_root, int32_t *status) {
     pthread_mutex_lock(&lifecycle);
     if (!allocator_ready) {
@@ -83,6 +92,7 @@ int32_t jp_ios_session_run(const char *resources, const char *jar, const char *s
     }
     pthread_mutex_lock(&lifecycle);
     jvm_destroy(vm);
+    jp_ios_render_release_screen(screen);
     jp_play_screen_unbind(screen);
     if (--active_vms == 0) jp_ios_render_detach();
     pthread_mutex_unlock(&lifecycle);

@@ -92,6 +92,13 @@ JpPlayScreen *jp_play_screen_for_vm(MiniJVM *vm) {
     return screen;
 }
 
+MiniJVM *jp_play_screen_active_vm(JpPlayScreen *screen) {
+    spin_lock(&lock);
+    MiniJVM *vm = screen->stopping ? NULL : screen->vm;
+    spin_unlock(&lock);
+    return vm;
+}
+
 int jp_play_screen_audio_enabled(MiniJVM *vm) {
     spin_lock(&lock);
     JpPlayScreen *screen = find_screen(vm);

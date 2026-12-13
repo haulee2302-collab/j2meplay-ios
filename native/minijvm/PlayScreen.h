@@ -18,6 +18,7 @@ void jp_play_screen_unbind(JpPlayScreen *screen);
 int jp_play_screen_is_stopped(JpPlayScreen *screen);
 void jp_play_screen_audio(JpPlayScreen *screen, int enabled);
 JpPlayScreen *jp_play_screen_for_vm(MiniJVM *vm);
+MiniJVM *jp_play_screen_active_vm(JpPlayScreen *screen);
 int jp_play_screen_audio_enabled(MiniJVM *vm);
 void jp_ios_audio_stop(JpPlayScreen *screen);
 int jp_play_screen_attach_texture(JpPlayScreen *screen, JpIosTexture texture);

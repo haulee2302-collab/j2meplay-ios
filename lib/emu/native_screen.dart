@@ -103,8 +103,8 @@ class NativeMidpScreenViewState extends State<NativeMidpScreenView> {
     return true;
   }
 
-  bool editFromKeypad(String? text) {
-    final index = _activeField();
+  bool editFromKeypad(String? text, {bool defaultField = false}) {
+    final index = _activeField(defaultField: defaultField);
     if (index == null) return false;
     final field = _fields[index]!;
     if (((field['constraints'] as int) & 0x20000) != 0) return true;

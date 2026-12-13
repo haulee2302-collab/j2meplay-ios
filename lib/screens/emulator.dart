@@ -61,7 +61,7 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   void _tick() {
     if (!mounted) return;
     setState(() {
-      _livePreviews.removeWhere((id) => !EmuRuntime.sessions.containsKey(id));
+      _livePreviews.removeWhere((id) => !_starting.contains(id) && !EmuRuntime.sessions.containsKey(id));
       checked.removeWhere((id) => EmuRuntime.modeOf(id) != 'hidden' ||
           LocalFloats.windows.value.any((window) => window.id == id));
     });
@@ -126,7 +126,11 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
       session.addListener(reportStartup);
     } finally {
       _starting.remove(inst.id);
-      if (mounted) setState(() {});
+      if (mounted) {
+        setState(() {
+          if (!EmuRuntime.sessions.containsKey(inst.id)) _livePreviews.remove(inst.id);
+        });
+      }
     }
   }
 
@@ -152,6 +156,15 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     } else {
       unawaited(_start(inst));
     }
+  }
+
+  void _togglePreview(LocalInstance inst) {
+    if (_livePreviews.contains(inst.id)) {
+      setState(() => _livePreviews.remove(inst.id));
+      return;
+    }
+    setState(() => _livePreviews.add(inst.id));
+    if (!EmuRuntime.sessions.containsKey(inst.id)) unawaited(_start(inst));
   }
 
   Future<LocalInstance?> _config(LocalInstance? inst) async {
@@ -398,9 +411,7 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
                     floating: floatingIds.contains(inst.id),
                     onOpen: () => _primaryAction(inst),
                     onMenu: () => _menu(inst),
-                    onPreview: () => setState(() {
-                      if (!_livePreviews.remove(inst.id)) _livePreviews.add(inst.id);
-                    }),
+                      onPreview: () => _togglePreview(inst),
                     checked: checked.contains(inst.id),
                     onCheck: (value) => setState(() {
                       if (value) {
@@ -577,7 +588,7 @@ class _InstanceCardState extends State<_InstanceCard> {
             else
               poster,
             if (!running && shot != null && icon != null)
-              Positioned(left: 6, bottom: 6, child: Container(width: 28, height: 28, padding: const EdgeInsets.all(2), decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(6)), child: Image.file(icon!, filterQuality: FilterQuality.none))),
+              Positioned(left: 44, bottom: 6, child: Container(width: 28, height: 28, padding: const EdgeInsets.all(2), decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(6)), child: Image.file(icon!, filterQuality: FilterQuality.none))),
             Positioned(left: 6, top: 6, right: hidden ? 42 : 6, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               StatusPill(status, running ? Jp.success : Jp.muted, white: true),
               if (inst.proxy != null) Padding(padding: const EdgeInsets.only(top: 3), child: badge(inst.proxy!.label, fs: 9)),
@@ -598,24 +609,23 @@ class _InstanceCardState extends State<_InstanceCard> {
                   ),
                 ),
               ),
-            if (running)
-              Positioned(
-                left: 4,
-                bottom: 4,
-                child: IconButton(
-                  tooltip: widget.livePreview ? 'Tạm dừng xem live' : 'Phát hình live tại thẻ',
-                  onPressed: widget.onPreview,
-                  style: IconButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    backgroundColor: const Color(0xC0000000),
-                    iconSize: 20,
-                    minimumSize: const Size(36, 36),
-                    padding: EdgeInsets.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  icon: Icon(widget.livePreview ? Icons.pause : Icons.play_arrow),
+            Positioned(
+              left: 4,
+              bottom: 4,
+              child: IconButton(
+                tooltip: widget.livePreview ? 'Tạm dừng xem live' : 'Phát hình live tại thẻ',
+                onPressed: widget.onPreview,
+                style: IconButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  backgroundColor: const Color(0xC0000000),
+                  iconSize: 20,
+                  minimumSize: const Size(36, 36),
+                  padding: EdgeInsets.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 ),
+                icon: Icon(widget.livePreview ? Icons.pause : Icons.play_arrow),
               ),
+            ),
             Positioned(right: 6, bottom: 6, child: badge('${inst.width}×${inst.height}')),
           ]),
         ),
