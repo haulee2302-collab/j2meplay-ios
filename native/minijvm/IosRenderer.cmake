@@ -107,7 +107,7 @@ foreach(part j2me_input.c j2me_audio.m j2me_ui.m)
   list(APPEND native_parts "${CMAKE_CURRENT_BINARY_DIR}/${part}")
 endforeach()
 
-add_library(j2meplay_minijvm_renderer STATIC IosSession.c
+add_library(j2meplay_minijvm_renderer STATIC IosSession.c PlayScreen.c
   "${CMAKE_CURRENT_BINARY_DIR}/JpIosRenderer.m" ${native_parts})
 target_compile_options(j2meplay_minijvm_renderer PRIVATE $<$<COMPILE_LANGUAGE:OBJC>:-fobjc-arc>)
 target_include_directories(j2meplay_minijvm_renderer PRIVATE "${bridge}")

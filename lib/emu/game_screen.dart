@@ -9,6 +9,7 @@ import '../theme.dart';
 import '../widgets.dart';
 import 'frame_view.dart';
 import 'kbd.dart';
+import 'native_screen.dart';
 import 'pip.dart';
 import 'session.dart';
 import 'store.dart';
@@ -33,6 +34,8 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
   bool showPad = true, menu = false;
   final GlobalKey<HiddenKeyboardState> _kb = GlobalKey();
   final GlobalKey<MidpScreenViewState> _midpScreen = GlobalKey();
+  GlobalKey<NativeMidpScreenViewState> _nativeScreen = GlobalKey();
+  Object? _nativeScreenRevision;
   bool _clearingData = false;
   final Set<String> _editingKeys = {};
 
@@ -47,7 +50,10 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
     }
     s.keys.key(key, phase);
   }, (text) {
-    if (!(_midpScreen.currentState?.editFromKeypad(text) ?? false)) s.typeChar(text);
+    if (_midpScreen.currentState?.editFromKeypad(text) ?? false) {
+      return;
+    }
+    s.typeChar(text);
   });
 
   Future<void> _clearData() async {
@@ -131,7 +137,17 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
     SharedPrefsLite.load().then((v) { if (mounted) setState(() => showPad = v); });
   }
 
-  void _t() { if (mounted) setState(() {}); }
+  void _t() {
+    if (!mounted) return;
+    setState(() {
+      final revision = s.nativeScreen?['id'];
+      if (revision != _nativeScreenRevision) {
+        _nativeScreenRevision = revision;
+        _nativeScreen = GlobalKey();
+        _editingKeys.clear();
+      }
+    });
+  }
 
   bool _openingPip = false;
 
@@ -197,7 +213,11 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
             IconButton(
               visualDensity: VisualDensity.compact,
               tooltip: 'Bàn phím iOS',
-              onPressed: () => _kb.currentState?.toggle(),
+              onPressed: () {
+                if (!(_nativeScreen.currentState?.focusText() ?? false) && !s.hasMidpScreen) {
+                  _kb.currentState?.toggle();
+                }
+              },
               icon: JpIcon(JpIcons.toolKeyboard, size: 20, color: _title),
             ),
             IconButton(
@@ -231,7 +251,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                         child: LayoutBuilder(builder: (ctx, box) {
                           void touch(String ph, Offset p) => s.pointer(ph, (p.dx / box.maxWidth * inst.width).clamp(0, inst.width - 1).toInt(), (p.dy / box.maxHeight * inst.height).clamp(0, inst.height - 1).toInt());
                           return EmuFrameView(session: s, builder: (_) => Stack(fit: StackFit.expand, children: [
-                            if (s.frame.value != null)
+                            if (s.frame.value != null && !s.hasMidpScreen)
                               Listener(
                                 behavior: HitTestBehavior.opaque,
                                 onPointerDown: (e) => touch('down', e.localPosition),
@@ -241,7 +261,12 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                                 child: EmuFramePixels(s),
                               ),
                             if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(key: _midpScreen, midp: s.midp!)),
-                            if ((s.frame.value == null && s.midp?.form == null) || s.error)
+                            if (s.nativeScreen case final screen?)
+                              Positioned.fill(
+                                key: ValueKey(screen['id']),
+                                child: NativeMidpScreenView(key: _nativeScreen, session: s, screen: screen),
+                              ),
+                            if ((s.frame.value == null && !s.hasMidpScreen) || s.error)
                               Container(
                                 color: Jp.surface,
                                 alignment: Alignment.center,

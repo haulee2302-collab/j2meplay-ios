@@ -222,7 +222,11 @@ class EmuSession extends ChangeNotifier {
   bool get stopped => _stopped;
   late final EmuKeys keys = EmuKeys((key, phase) {
     if (_nativeId != null) {
-      _nativeKey(Midp.keyCodeOf(key), phase);
+      if (nativeScreen != null) {
+        if (nativeScreenKeyTargets.isNotEmpty) nativeScreenKeyTargets.last(key, phase, null);
+      } else {
+        _nativeKey(Midp.keyCodeOf(key), phase);
+      }
     } else {
       midp?.key(key, phase);
     }
@@ -270,6 +274,19 @@ class EmuSession extends ChangeNotifier {
   bool _nativePolling = false;
   bool? _nativeVisible;
   final Set<int> _nativeHeld = {};
+  final Set<void Function(String?, String, String?)> nativeScreenKeyTargets = {};
+  Map<String, Object?>? nativeScreen;
+  bool get hasMidpScreen => nativeScreen != null || midp?.form != null;
+
+  void nativeScreenInput(int revision, String kind, int index, [String value = '']) {
+    final id = _nativeId;
+    if (id == null || _stopped || nativeScreen?['id'] != revision) return;
+    final wire = '$revision\n$kind\n$index\n${value.replaceAll('\u0000', '')}';
+    unawaited(_textureChannel.invokeMethod<bool>('nativeScreenInput', [id, wire])
+        .then<void>((sent) {
+      if (sent != true && !_stopped) _log('miniJVM: Không gửi được thao tác MIDP');
+    }).catchError((Object error) => _log('miniJVM: $error')));
+  }
 
   Future<bool> _startNative(File jar) async {
     if (!_nativeEnabled || !Platform.isIOS || inst.proxy != null) return false;
@@ -312,7 +329,7 @@ class EmuSession extends ChangeNotifier {
   void _scheduleNativePoll() {
     if (_stopped || _nativeId == null || _nativePolling) return;
     _nativeTimer?.cancel();
-    final interval = _showPip ? 67 : (ready ? 400 : 100);
+    final interval = _showPip ? 67 : (_showLocal || !ready ? 100 : 400);
     _nativeTimer = Timer(Duration(milliseconds: interval), _pollNative);
   }
 
@@ -329,9 +346,17 @@ class EmuSession extends ChangeNotifier {
         _finish(normal ? 'Game đã thoát' : 'Không chạy được game bằng miniJVM ($exit)', err: !normal);
         return;
       }
-      if (!ready && state['frame'] == true) {
+      var screenChanged = false;
+      if (state.containsKey('screen')) {
+        final encoded = state['screen'] as String?;
+        nativeScreen = encoded == null ? null : (jsonDecode(encoded) as Map).cast<String, Object?>();
+        screenChanged = true;
+      }
+      if (!ready && (state['frame'] == true || nativeScreen != null)) {
         ready = true;
         _set('Đang chạy bằng miniJVM');
+      } else if (screenChanged) {
+        notifyListeners();
       }
       _syncNativeView();
       if (_showPip && Pip.canSend) await primePip();
@@ -361,6 +386,7 @@ class EmuSession extends ChangeNotifier {
     _nativeTimer?.cancel();
     final id = _nativeId;
     _nativeId = null;
+    nativeScreen = null;
     if (id == null) return;
     final close = _textureChannel.invokeMethod<void>('stopNative', id)
         .catchError((Object error) => _log('miniJVM: $error'));
@@ -668,7 +694,11 @@ class EmuSession extends ChangeNotifier {
 
   void typeChar(String ch) {
     if (_nativeId != null) {
-      if (ch.isNotEmpty) _nativeKey(ch.codeUnitAt(0), 'press');
+      if (nativeScreen != null) {
+        if (nativeScreenKeyTargets.isNotEmpty) nativeScreenKeyTargets.last(null, 'press', ch);
+      } else if (ch.isNotEmpty) {
+        _nativeKey(ch.codeUnitAt(0), 'press');
+      }
       return;
     }
     midp?.typeChar(ch);

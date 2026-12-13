@@ -1,4 +1,5 @@
 import '../emu/screens_ui.dart';
+import '../emu/native_screen.dart';
 import 'package:flutter/material.dart';
 
 import '../api.dart';
@@ -362,7 +363,7 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
                 void touch(String ph, Offset p) => ses.pointer(ph, (p.dx / box.maxWidth * inst.width).clamp(0, inst.width - 1).toInt(), (p.dy / box.maxHeight * inst.height).clamp(0, inst.height - 1).toInt());
                 return EmuFrameView(session: ses, builder: (_) => Stack(fit: StackFit.expand, children: [
                   Container(color: Jp.bgFaint),
-                  if (ses.frame.value != null && ses.midp?.form == null)
+                  if (ses.frame.value != null && !ses.hasMidpScreen)
                     Listener(
                       behavior: HitTestBehavior.opaque,
                       onPointerDown: (e) => touch('down', e.localPosition),
@@ -371,7 +372,7 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
                       onPointerCancel: (e) => touch('up', e.localPosition),
                       child: EmuFramePixels(ses),
                     )
-                  else if (ses.midp?.form == null)
+                  else if (!ses.hasMidpScreen)
                     Container(
                       color: Jp.surface,
                       padding: const EdgeInsets.all(8),
@@ -379,6 +380,8 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
                       child: Text(ses.status, maxLines: 3, textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: ses.error ? Jp.danger : const Color(0xFF1769D9))),
                     ),
                   if (ses.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: ses.midp!)),
+                  if (ses.nativeScreen case final screen?)
+                    Positioned.fill(child: NativeMidpScreenView(key: ValueKey(screen['id']), session: ses, screen: screen)),
                 ]));
               }),
             ),

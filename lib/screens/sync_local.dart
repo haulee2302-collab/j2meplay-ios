@@ -1,4 +1,5 @@
 import '../emu/screens_ui.dart';
+import '../emu/native_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -123,7 +124,7 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
             child: AnimatedBuilder(
               animation: s,
               builder: (_, __) => EmuFrameView(session: s, builder: (_) => Stack(fit: StackFit.expand, children: [
-                if (s.frame.value != null)
+                if (s.frame.value != null && !s.hasMidpScreen)
                   Listener(
                     behavior: HitTestBehavior.opaque,
                     onPointerDown: (e) => _touch(s, 'down', e.localPosition, size),
@@ -133,7 +134,9 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
                     child: EmuFramePixels(s),
                   ),
                 if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: s.midp!)),
-                if ((s.frame.value == null && s.midp?.form == null) || s.error)
+                if (s.nativeScreen case final screen?)
+                  Positioned.fill(child: NativeMidpScreenView(key: ValueKey(screen['id']), session: s, screen: screen)),
+                if ((s.frame.value == null && !s.hasMidpScreen) || s.error)
                   Container(
                     color: Jp.surface,
                     padding: const EdgeInsets.all(6),

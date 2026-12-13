@@ -142,6 +142,7 @@ private final class NativeMidlet {
     let texture: LocalTexture
     var stopping = false
     var finished: Int32?
+    var lastScreen: String?
 
     init(id: Int64, texture: LocalTexture) {
         self.id = id
@@ -182,8 +183,28 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
             if let exitCode = midlet.finished {
                 result(["exit": Int(exitCode)])
             } else {
-                result(["frame": midlet.texture.hasPixels])
+                var status: [String: Any] = ["frame": midlet.texture.hasPixels]
+                let snapshot: String?
+                if let raw = jp_play_screen_copy() {
+                    snapshot = String(validatingUTF8: raw)
+                    jp_play_screen_free(raw)
+                } else {
+                    snapshot = nil
+                }
+                if snapshot != midlet.lastScreen {
+                    midlet.lastScreen = snapshot
+                    status["screen"] = snapshot.map { $0 as Any } ?? NSNull()
+                }
+                result(status)
             }
+        case "nativeScreenInput":
+            guard let args = call.arguments as? [Any], args.count == 2,
+                  let midlet = nativeSession(args[0]), !midlet.stopping,
+                  midlet.finished == nil, let event = args[1] as? String else {
+                result(false)
+                return
+            }
+            result(jp_play_screen_post(event) != 0)
         case "nativePixels":
             result(nativeSession(call.arguments)?.texture.snapshot())
         case "nativeVisible":

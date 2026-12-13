@@ -14,6 +14,10 @@ typedef struct {
 } JpIosTexture;
 
 /* Prepare and send controls on the platform thread. Run once on a worker. */
+char *jp_play_screen_copy(void);
+void jp_play_screen_free(char *text);
+int jp_play_screen_post(const char *event);
+
 void jp_ios_session_prepare(void);
 int32_t jp_ios_session_run(const char *resources, const char *jar, const char *save_root,
                            int32_t fps, int32_t sound, JpIosTexture texture);

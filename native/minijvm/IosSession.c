@@ -1,6 +1,7 @@
 #include "IosSession.h"
 
 #include "IosRenderer.h"
+#include "PlayScreen.h"
 #include "j2me_audio.h"
 #include "j2me_input.h"
 #include "j2me_ui.h"
@@ -20,6 +21,7 @@ void jp_ios_session_prepare(void) {
     atomic_store(&stopping, 0);
     atomic_store(&jp_ios_frame_enabled, 1);
     j2me_input_reset();
+    jp_play_screen_reset();
 }
 
 void jp_ios_session_stop(void) {
@@ -71,6 +73,7 @@ int32_t jp_ios_session_run(const char *resources, const char *jar, const char *s
             j2me_input_reg_natives(vm);
             j2me_audio_reg_natives(vm);
             j2me_ui_reg_natives(vm);
+            jp_play_screen_register(vm);
             char value[32];
             snprintf(value, sizeof value, "%zu", texture.width);
             sys_properties_set_c(vm, "j2me.screen.width", value);
@@ -98,6 +101,7 @@ int32_t jp_ios_session_run(const char *resources, const char *jar, const char *s
     }
     jvm_destroy(vm);
     j2me_audio_stop_all();
+    jp_play_screen_reset();
     if (attached) jp_ios_render_detach();
     return status;
 }
