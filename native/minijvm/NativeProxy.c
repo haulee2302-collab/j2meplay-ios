@@ -1,3 +1,9 @@
+#ifdef __APPLE__
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#endif
+
 #include "NativeProxy.h"
 #include "mbedtls/base64.h"
 
@@ -120,7 +126,7 @@ int jp_mini_proxy_connect(void *vm, mbedtls_net_context *socket,
 
     int result = mbedtls_net_connect(socket, proxied ? proxy.host : host, proxied ? proxy.port : port, protocol);
     if (result != 0) return result;
-#ifdef __APPLE__
+#ifdef SO_NOSIGPIPE
     int no_sigpipe = 1;
     (void)setsockopt(socket->fd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof no_sigpipe);
 #endif
