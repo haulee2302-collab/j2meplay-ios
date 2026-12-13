@@ -8,6 +8,15 @@ function(j2meplay_midp_compatibility sources root)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
     file(READ "${source}" java)
     if(name STREQUAL "Display")
+      string(REPLACE [=[            // Pass canvas commands to native (for soft-key display)
+            java.util.ArrayList<Command> cmds = d.getCommands();
+            NativeBridge.formBegin("", 0); // reset command buffer
+            for (int i = 0; i < cmds.size(); i++) {
+                Command c = cmds.get(i);
+                NativeBridge.formAddCommand(c.getLabel(), c.getCommandType(), c.getPriority(), i);
+            }
+            NativeBridge.showCanvas();
+]=] "" java "${java}")
       string(REPLACE "canvas.repaintPending = true;" "canvas.repaint();" java "${java}")
       string(REPLACE "if (canvas.repaintPending) {" "{" java "${java}")
       string(REPLACE "private Displayable current;" "private volatile Displayable current;" java "${java}")

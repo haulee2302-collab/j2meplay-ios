@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../game/midp.dart';
+import '../icons.dart';
 import '../theme.dart';
 import 'session.dart';
 
@@ -173,9 +175,9 @@ class NativeMidpScreenViewState extends State<NativeMidpScreenView> {
       autocorrect: !password && (constraints & 0x80000) == 0,
       enableSuggestions: !password && (constraints & 0x80000) == 0,
       maxLines: isTextBox && !password ? 4 : 1,
-      keyboardType: _keyboard(constraints & 0xffff),
+      keyboardType: password ? TextInputType.visiblePassword : _keyboard(constraints & 0xffff),
       inputFormatters: _formatters(field),
-      decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
+      decoration: midpInputDecoration(),
       onChanged: (value) => _send('text', index, value),
     );
   }
@@ -189,16 +191,33 @@ class NativeMidpScreenViewState extends State<NativeMidpScreenView> {
     return Column(
       children: [
         for (var i = 0; i < options.length; i++)
-          ListTile(
-            dense: true,
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            title: Text(options[i]['text'] as String),
-            selected: owner == -1 && _listCursor == i,
-            trailing: type == 3 ? null : Icon(
-              type == 2
-                  ? (selected.contains(i) ? Icons.check_box : Icons.check_box_outline_blank)
-                  : (selected.contains(i) ? Icons.radio_button_checked : Icons.radio_button_off),
-              size: 18,
+          InkWell(
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              decoration: BoxDecoration(
+                color: selected.contains(i) || (owner == -1 && _listCursor == i) ? Jp.primarySoft : Jp.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: selected.contains(i) ? Jp.primary : Jp.line),
+              ),
+              child: Row(children: [
+                if (type == 3)
+                  Container(
+                    width: 26, height: 26, alignment: Alignment.center,
+                    decoration: BoxDecoration(color: Jp.bgFaint, borderRadius: BorderRadius.circular(6)),
+                    child: Text('${i + 1}', style: TextStyle(color: Jp.muted, fontWeight: FontWeight.w600)),
+                  )
+                else
+                  JpIcon(
+                    type == 2
+                        ? (selected.contains(i) ? JpIcons.boxOn : JpIcons.boxOff)
+                        : (selected.contains(i) ? JpIcons.radioOn : JpIcons.radioOff),
+                    color: selected.contains(i) ? Jp.primary : Jp.muted, size: 22,
+                  ),
+                const SizedBox(width: 10),
+                Expanded(child: Text(options[i]['text'] as String, style: TextStyle(fontSize: 15, color: Jp.text))),
+              ]),
             ),
             onTap: () {
               final on = type != 2 || !selected.contains(i);
@@ -246,7 +265,8 @@ class NativeMidpScreenViewState extends State<NativeMidpScreenView> {
     padding: const EdgeInsets.only(bottom: 12),
     child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       if ((item['label'] as String).isNotEmpty)
-        Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(item['label'] as String)),
+        Padding(padding: const EdgeInsets.only(bottom: 4), child: Text(item['label'] as String,
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Jp.primaryDark))),
       _value(index, _map(item['value'])),
       for (final (command, entry) in _entries(item['commands']).indexed)
         TextButton(
@@ -268,19 +288,25 @@ class NativeMidpScreenViewState extends State<NativeMidpScreenView> {
   Widget build(BuildContext context) {
     final commands = _entries(screen['commands']);
     final items = _entries(screen['items']);
-    final commandOrder = List<int>.generate(commands.length, (index) => index)
-      ..sort((a, b) => (commands[a]['priority'] as int).compareTo(commands[b]['priority'] as int));
+    final ordered = [
+      for (final (i, command) in commands.indexed)
+        MidpCommand(i, command['label'] as String, command['type'] as int, command['priority'] as int, i),
+    ]..sort((a, b) {
+      final priority = a.priority.compareTo(b.priority);
+      return priority == 0 ? a.order.compareTo(b.order) : priority;
+    });
+    final primary = midpPrimaryCommand(ordered);
+    final secondary = ordered.where((command) => command != primary).toList();
     return Material(
       color: Jp.surface,
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if ((screen['title'] as String).isNotEmpty)
-          Container(
-            color: Jp.primary,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Text(screen['title'] as String, style: const TextStyle(color: Colors.white)),
-          ),
+        MidpPanelTitle(
+          title: (screen['title'] as String).isNotEmpty
+              ? screen['title'] as String
+              : (isTextBox ? 'Nhập nội dung' : (screen['kind'] == 'list' ? 'Lựa chọn' : 'Cài đặt')),
+        ),
         Expanded(
-          child: ListView(padding: const EdgeInsets.all(10), children: [
+          child: ListView(padding: const EdgeInsets.all(14), children: [
             if (isTextBox && items.isNotEmpty) _field(0, items.first)
             else if (screen['kind'] == 'list') _options(-1, screen)
             else if (screen['kind'] == 'alert') Text(screen['text'] as String)
@@ -288,14 +314,12 @@ class NativeMidpScreenViewState extends State<NativeMidpScreenView> {
           ]),
         ),
         if (commands.isNotEmpty || screen['kind'] == 'alert')
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(children: [
-              for (final index in commandOrder)
-                TextButton(onPressed: () => _send('command', index), child: Text(commands[index]['label'] as String)),
-              if (commands.isEmpty)
-                TextButton(onPressed: () => _send('command', -1), child: const Text('OK')),
-            ]),
+          MidpSoftKeys(
+            left: secondary.length == 1 ? secondary.first : null,
+            right: primary ?? (commands.isEmpty ? MidpCommand(-1, 'OK', 4, 0, 0) : null),
+            menu: secondary.length > 1 ? secondary : const [],
+            busy: false,
+            onCommand: (command) => _send('command', command.index),
           ),
       ]),
     );

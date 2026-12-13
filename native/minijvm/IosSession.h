@@ -14,16 +14,17 @@ typedef struct {
 } JpIosTexture;
 
 /* Prepare and send controls on the platform thread. Run once on a worker. */
-char *jp_play_screen_copy(void);
+typedef struct JpPlayScreen JpPlayScreen;
+JpPlayScreen *jp_play_screen_create(void);
+void jp_play_screen_destroy(JpPlayScreen *screen);
+char *jp_play_screen_copy(JpPlayScreen *screen);
 void jp_play_screen_free(char *text);
-int jp_play_screen_post(const char *event);
+int jp_play_screen_post(JpPlayScreen *screen, const char *event);
+void jp_play_screen_stop(JpPlayScreen *screen);
+void jp_play_input_post(JpPlayScreen *screen, int32_t type, int32_t x, int32_t y, int32_t code);
 
-void jp_ios_session_prepare(void);
 int32_t jp_ios_session_run(const char *resources, const char *jar, const char *save_root,
-                           int32_t fps, int32_t sound, JpIosTexture texture);
-void jp_ios_session_stop(void);
-void jp_ios_session_visible(int32_t visible);
-void jp_ios_session_key(int32_t type, int32_t code);
-void jp_ios_session_touch(int32_t type, int32_t x, int32_t y);
+                           int32_t fps, int32_t sound, JpIosTexture texture, JpPlayScreen *screen);
+void jp_play_screen_visible(JpPlayScreen *screen, int32_t visible);
 
 #endif

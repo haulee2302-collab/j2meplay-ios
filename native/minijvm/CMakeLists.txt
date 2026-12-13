@@ -87,22 +87,23 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
   add_custom_target(j2meplay_minijvm_jars DEPENDS "${runtime_jar}" "${check_jar}")
   file(READ "${vm}/main.c" launcher)
   string(REPLACE "ret = call_main(jvm, main_name, java_para);" [=[
-            jp_play_screen_register(jvm);
+            JpPlayScreen *play_screen = jp_play_screen_create();
+            jp_play_screen_register(jvm, play_screen);
             int check = !strcmp(main_name, "javax.microedition.lcdui.PlayScreenCheck");
             if (check) {
                 jp_host_canvas_register(jvm);
-                jp_play_screen_post("1\ntext\n0\nMật khẩu\nDòng 2");
-                jp_play_screen_post("2\ntext\n0\nemail");
-                jp_play_screen_post("3\nselect\n1\n1");
-                jp_play_screen_post("3\ncommand\n0\n");
+                jp_play_screen_post(play_screen, "1\ntext\n0\nMật khẩu\nDòng 2");
+                jp_play_screen_post(play_screen, "2\ntext\n0\nemail");
+                jp_play_screen_post(play_screen, "3\nselect\n1\n1");
+                jp_play_screen_post(play_screen, "3\ncommand\n0\n");
             }
             ret = call_main(jvm, main_name, java_para);
             if (check) {
-                char *screen = jp_play_screen_copy();
+                char *screen = jp_play_screen_copy(play_screen);
                 if (!screen || !strstr(screen, "MIDP input verified")) ret = 1;
                 jp_play_screen_free(screen);
             }
-            jp_play_screen_reset();]=] launcher "${launcher}")
+            jp_play_screen_destroy(play_screen);]=] launcher "${launcher}")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/HostLauncher.c"
        CONTENT "#include \"PlayScreen.h\"\n#include \"IosSession.h\"\nvoid jp_host_canvas_register(MiniJVM *vm);\n@launcher@" @ONLY)
   add_executable(j2meplay_minijvm_host "${CMAKE_CURRENT_BINARY_DIR}/HostLauncher.c" PlayScreen.c HostCanvas.c)
@@ -126,9 +127,9 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
     COMMAND "${CMAKE_COMMAND}" -E make_directory midp-classes midlet-classes
     COMMAND "${Java_JAVAC_EXECUTABLE}" --release 8 -encoding UTF-8 -cp "${runtime_jar}" -d midp-classes "@${midp_args}"
     COMMAND "${Java_JAR_EXECUTABLE}" cf "${midp_jar}" -C midp-classes .
-    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 8 -encoding UTF-8 -cp "${midp_jar}" -d midlet-classes "${CMAKE_CURRENT_SOURCE_DIR}/LifecycleCheck.java" "${CMAKE_CURRENT_SOURCE_DIR}/PlayScreenCheck.java"
+    COMMAND "${Java_JAVAC_EXECUTABLE}" --release 8 -encoding UTF-8 -cp "${midp_jar}" -d midlet-classes "${CMAKE_CURRENT_SOURCE_DIR}/LifecycleCheck.java" "${CMAKE_CURRENT_SOURCE_DIR}/PlayScreenCheck.java" "${CMAKE_CURRENT_SOURCE_DIR}/VmIsolationCheck.java"
     COMMAND "${Java_JAR_EXECUTABLE}" cfm "${midlet_jar}" "${CMAKE_CURRENT_SOURCE_DIR}/LifecycleCheck.mf" -C midlet-classes .
-    DEPENDS "${runtime_jar}" ${midp_java} LifecycleCheck.java LifecycleCheck.mf PlayScreenCheck.java
+    DEPENDS "${runtime_jar}" ${midp_java} LifecycleCheck.java LifecycleCheck.mf PlayScreenCheck.java VmIsolationCheck.java
     VERBATIM
   )
   add_custom_target(j2meplay_minijvm_midp DEPENDS "${midp_jar}" "${midlet_jar}")
@@ -148,4 +149,10 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
     -bootclasspath "${runtime_jar}" -cp "${midp_jar}${classpath_separator}${midlet_jar}"
     javax.microedition.lcdui.PlayScreenCheck)
   set_tests_properties(miniJVM.lcdui PROPERTIES TIMEOUT 30)
+  add_executable(j2meplay_minijvm_multi_check HostMultiVm.c PlayScreen.c)
+  target_link_libraries(j2meplay_minijvm_multi_check PRIVATE j2meplay_minijvm)
+  add_dependencies(j2meplay_minijvm_multi_check j2meplay_minijvm_midp)
+  add_test(NAME miniJVM.multiple_vms COMMAND j2meplay_minijvm_multi_check
+    "${runtime_jar}" "${midp_jar}${classpath_separator}${midlet_jar}")
+  set_tests_properties(miniJVM.multiple_vms PROPERTIES TIMEOUT 30)
 endif()

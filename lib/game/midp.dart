@@ -35,7 +35,7 @@ List<MidpCommand> _commandsOf(dynamic arr) {
 
 bool _isPrimary(int type) => type == 1 || type == 4 || type == 8;
 
-MidpCommand? _primaryOf(List<MidpCommand> cmds) {
+MidpCommand? midpPrimaryCommand(List<MidpCommand> cmds) {
   for (final c in cmds) {
     if (_isPrimary(c.type)) return c;
   }
@@ -98,15 +98,7 @@ class _MidpOverlayState extends State<MidpOverlay> {
     return Material(
       color: Jp.surface,
       child: Column(children: [
-        Container(
-          width: double.infinity,
-          color: Jp.primarySoft,
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-          child: Row(children: [
-            Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Jp.text))),
-            if (busy) const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Jp.primary)),
-          ]),
-        ),
+        MidpPanelTitle(title: title, busy: busy),
         Expanded(
           child: editor != null
               ? _EditorView(editor, busy, widget.conn, act, widget.autofocus)
@@ -121,12 +113,31 @@ class _MidpOverlayState extends State<MidpOverlay> {
 
 typedef _Act = Future<void> Function(Future<bool> Function());
 
-class _SoftKeys extends StatelessWidget {
+class MidpPanelTitle extends StatelessWidget {
+  final String title;
+  final bool busy;
+  const MidpPanelTitle({super.key, required this.title, this.busy = false});
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: double.infinity,
+    color: Jp.primarySoft,
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+    child: Row(children: [
+      Expanded(child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis,
+        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: Jp.text))),
+      if (busy) const SizedBox(width: 18, height: 18,
+        child: CircularProgressIndicator(strokeWidth: 2, color: Jp.primary)),
+    ]),
+  );
+}
+
+class MidpSoftKeys extends StatelessWidget {
   final MidpCommand? left, right;
   final List<MidpCommand> menu;
   final bool busy;
   final void Function(MidpCommand) onCommand;
-  const _SoftKeys({required this.left, required this.right, required this.menu, required this.busy, required this.onCommand});
+  const MidpSoftKeys({super.key, required this.left, required this.right, required this.menu, required this.busy, required this.onCommand});
 
   @override
   Widget build(BuildContext context) {
@@ -168,7 +179,7 @@ class _SoftKeys extends StatelessWidget {
       );
 }
 
-InputDecoration _dec() => InputDecoration(
+InputDecoration midpInputDecoration() => InputDecoration(
       isDense: true,
       border: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: Jp.line)),
       enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(8), borderSide: BorderSide(color: Jp.line)),
@@ -247,12 +258,12 @@ class _EditorViewState extends State<_EditorView> {
               maxLength: maxSize,
               buildCounter: (_, {required currentLength, required isFocused, maxLength}) => Text('$currentLength/$maxLength', style: TextStyle(fontSize: 11, color: Jp.muted)),
               keyboardType: password ? TextInputType.visiblePassword : _keyboardFor(constraints),
-              decoration: _dec(),
+              decoration: midpInputDecoration(),
             ),
           ]),
         ),
       ),
-      _SoftKeys(
+      MidpSoftKeys(
         left: MidpCommand(-1, cancel, 2, 0, 0),
         right: MidpCommand(0, ok, 1, 0, 1),
         menu: const [],
@@ -408,7 +419,7 @@ class _FormViewState extends State<_FormView> {
             obscureText: cons & 0x10000 != 0,
             keyboardType: cons & 0x10000 != 0 ? TextInputType.visiblePassword : _keyboardFor(cons),
             inputFormatters: [_MaxLen(max)],
-            decoration: _dec(),
+            decoration: midpInputDecoration(),
           ));
           break;
         case 'choice':
@@ -459,11 +470,11 @@ class _FormViewState extends State<_FormView> {
     }
 
     final cmds = _commandsOf(widget.form['commands']);
-    final primary = _primaryOf(cmds);
+    final primary = midpPrimaryCommand(cmds);
     final secondary = cmds.where((c) => c != primary).toList();
     return Column(children: [
       Expanded(child: ListView(padding: const EdgeInsets.all(14), children: children)),
-      _SoftKeys(
+      MidpSoftKeys(
         left: secondary.length == 1 ? secondary[0] : null,
         right: primary ?? (cmds.isEmpty ? MidpCommand(-1, 'Đóng', 2, 0, 0) : null),
         menu: secondary.length > 1 ? secondary : const [],
@@ -535,7 +546,7 @@ class _ListViewState extends State<_ListView> {
   Widget build(BuildContext context) {
     final implicit = choiceType == 3, multiple = choiceType == 2;
     final cmds = _commandsOf(widget.list['commands']);
-    final primary = _primaryOf(cmds);
+    final primary = midpPrimaryCommand(cmds);
     final secondary = cmds.where((c) => c != primary).toList();
     return Column(children: [
       Expanded(
@@ -578,7 +589,7 @@ class _ListViewState extends State<_ListView> {
         ),
       ),
       if (cmds.isNotEmpty)
-        _SoftKeys(
+        MidpSoftKeys(
           left: secondary.length == 1 ? secondary[0] : null,
           right: primary,
           menu: secondary.length > 1 ? secondary : const [],

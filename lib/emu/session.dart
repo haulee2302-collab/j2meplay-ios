@@ -19,6 +19,7 @@ import 'net.dart';
 import 'keepalive.dart';
 import 'pip.dart';
 import 'rms_migration.dart';
+import 'native_rms.dart';
 import 'store.dart';
 
 Uint8List _encodeShot(({Uint8List bytes, int width, int height}) frame) {
@@ -293,7 +294,10 @@ class EmuSession extends ChangeNotifier {
     if (!_nativeEnabled || !Platform.isIOS || inst.proxy != null) return false;
     await _nativeDrain[inst.id];
     if (_stopped) return true;
+    await _rmsWrites[_rmsKey];
+    if (_stopped) return true;
     final data = await EmuStore.nativeJarData(inst);
+    await importNativeRms(await _rmsFile(), data);
     if (_stopped) return true;
     final id = await _textureChannel.invokeMethod<int>('startNative', {
       'jar': jar.path, 'save': data.path, 'width': inst.width,
@@ -305,7 +309,7 @@ class EmuSession extends ChangeNotifier {
       return true;
     }
     _nativeId = id;
-    _set('Đang khởi động bằng miniJVM…');
+    _set('Xin chờ');
     _syncNativeView();
     _scheduleNativePoll();
     return true;
@@ -323,6 +327,13 @@ class EmuSession extends ChangeNotifier {
     if (visible != _nativeVisible) {
       _nativeVisible = visible;
       _nativeCall('nativeVisible', [id, visible ? 1 : 0]);
+      if (!visible) {
+        for (final code in _nativeHeld) {
+          _nativeCall('nativeInput', [id, 4, code, 0]);
+        }
+        _nativeHeld.clear();
+      }
+      _scheduleNativePoll();
     }
     frame.value = ready && _showLocal ? id : null;
   }
@@ -330,7 +341,7 @@ class EmuSession extends ChangeNotifier {
   void _scheduleNativePoll() {
     if (_stopped || _nativeId == null || _nativePolling) return;
     _nativeTimer?.cancel();
-    final interval = _showPip ? 67 : (_showLocal || !ready ? 100 : 400);
+    final interval = _showPip ? 67 : (_showLocal ? 100 : 1000);
     _nativeTimer = Timer(Duration(milliseconds: interval), _pollNative);
   }
 
@@ -355,7 +366,7 @@ class EmuSession extends ChangeNotifier {
       }
       if (!ready && (state['frame'] == true || nativeScreen != null)) {
         ready = true;
-        _set('Đang chạy bằng miniJVM');
+        _set('Đang chạy');
       } else if (screenChanged) {
         notifyListeners();
       }
@@ -401,7 +412,7 @@ class EmuSession extends ChangeNotifier {
     try {
       await EmuRuntime._clears[inst.id];
       if (_stopped) return;
-      _set('Đang chuẩn bị game…');
+      _set('Xin chờ');
       final jars = await EmuStore.listJars();
       if (_stopped) return;
       final jar = jars.where((j) => j.id == inst.jarId).toList();
@@ -716,12 +727,27 @@ class EmuSession extends ChangeNotifier {
   }
 
   Future<void> saveShot() async {
-    final m = midp;
-    if (frame.value == null || m == null || !m.hasCompleteScreen) return;
+    if (_stopped || frame.value == null || nativeScreen != null) return;
     try {
-      final px = m.screen.px;
-      final bytes = Uint8List.fromList(px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes));
-      final png = await compute(_encodeShot, (bytes: bytes, width: m.width, height: m.height));
+      final native = _nativeId;
+      final Uint8List bytes;
+      final int width;
+      final int height;
+      if (native != null) {
+        final pixels = await _textureChannel.invokeMethod<Uint8List>('nativePixels', native);
+        if (pixels == null || _stopped || _nativeId != native) return;
+        bytes = pixels;
+        width = inst.width;
+        height = inst.height;
+      } else {
+        final m = midp;
+        if (m == null || !m.hasCompleteScreen) return;
+        final px = m.screen.px;
+        bytes = Uint8List.fromList(px.buffer.asUint8List(px.offsetInBytes, px.lengthInBytes));
+        width = m.width;
+        height = m.height;
+      }
+      final png = await compute(_encodeShot, (bytes: bytes, width: width, height: height));
       if (_stopped || EmuRuntime._clears.containsKey(inst.id)) return;
       final id = inst.id;
       final previous = _shotWrites[id];

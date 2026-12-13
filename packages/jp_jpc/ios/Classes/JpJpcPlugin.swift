@@ -140,14 +140,19 @@ private let nativeFinish: @convention(c) (UnsafeRawPointer?, Int32) -> Void = {
 private final class NativeMidlet {
     let id: Int64
     let texture: LocalTexture
+    let screen: OpaquePointer
     var stopping = false
     var finished: Int32?
+    var stopResults: [FlutterResult] = []
     var lastScreen: String?
 
-    init(id: Int64, texture: LocalTexture) {
+    init(id: Int64, texture: LocalTexture, screen: OpaquePointer) {
         self.id = id
         self.texture = texture
+        self.screen = screen
     }
+
+    deinit { jp_play_screen_destroy(screen) }
 }
 #endif
 
@@ -158,9 +163,8 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
     private var sessions: [Int64: MetalSession] = [:]
     private var localTextures: [Int64: LocalTexture] = [:]
 #if JP_MINIJVM
-    private let nativeQueue = DispatchQueue(label: "jp.minijvm.midlet", qos: .userInitiated)
-    private var nativeMidlet: NativeMidlet?
-    private var nativeStopResults: [FlutterResult] = []
+    private let nativeQueue = DispatchQueue(label: "jp.minijvm.midlet", qos: .userInitiated, attributes: .concurrent)
+    private var nativeMidlets: [Int64: NativeMidlet] = [:]
 #endif
 
     private init(registry: FlutterTextureRegistry) {
@@ -185,7 +189,7 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
             } else {
                 var status: [String: Any] = ["frame": midlet.texture.hasPixels]
                 let snapshot: String?
-                if let raw = jp_play_screen_copy() {
+                if let raw = jp_play_screen_copy(midlet.screen) {
                     snapshot = String(validatingUTF8: raw)
                     jp_play_screen_free(raw)
                 } else {
@@ -204,13 +208,13 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                 result(false)
                 return
             }
-            result(jp_play_screen_post(event) != 0)
+            result(jp_play_screen_post(midlet.screen, event) != 0)
         case "nativePixels":
             result(nativeSession(call.arguments)?.texture.snapshot())
         case "nativeVisible":
             if let args = call.arguments as? [Int], args.count == 2,
-               nativeSession(args[0])?.stopping == false {
-                jp_ios_session_visible(args[1] == 0 ? 0 : 1)
+               let midlet = nativeSession(args[0]), !midlet.stopping {
+                jp_play_screen_visible(midlet.screen, args[1] == 0 ? 0 : 1)
             }
             result(nil)
         case "nativeInput":
@@ -218,8 +222,8 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                let type = Int32(exactly: args[1]), let x = Int32(exactly: args[2]),
                let y = Int32(exactly: args[3]), let midlet = nativeSession(args[0]),
                !midlet.stopping && midlet.finished == nil {
-                if type >= 3 { jp_ios_session_key(type, x) }
-                else { jp_ios_session_touch(type, x, y) }
+                if type >= 3 { jp_play_input_post(midlet.screen, type, 0, 0, x) }
+                else { jp_play_input_post(midlet.screen, type, x, y, 0) }
             }
             result(nil)
         case "stopNative":
@@ -229,8 +233,8 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                 removeNative(midlet)
                 result(nil)
             } else {
-                nativeStopResults.append(result)
-                jp_ios_session_stop()
+                midlet.stopResults.append(result)
+                jp_play_screen_stop(midlet.screen)
             }
 #endif
         case "createLocal":
@@ -1250,21 +1254,19 @@ private extension LocalTexture {
 
 private extension JpJpcPlugin {
     func nativeSession(_ id: Any?) -> NativeMidlet? {
-        guard let candidate = nativeMidlet, (id as? NSNumber)?.int64Value == candidate.id else { return nil }
-        return candidate
+        guard let key = (id as? NSNumber)?.int64Value else { return nil }
+        return nativeMidlets[key]
     }
 
     func removeNative(_ midlet: NativeMidlet) {
-        guard nativeMidlet === midlet else { return }
-        nativeMidlet = nil
+        guard nativeMidlets.removeValue(forKey: midlet.id) != nil else { return }
         registry.unregisterTexture(midlet.id)
-        let callbacks = nativeStopResults
-        nativeStopResults.removeAll()
+        let callbacks = midlet.stopResults
+        midlet.stopResults.removeAll()
         callbacks.forEach { $0(nil) }
     }
 
     func startNative(_ arguments: Any?, result: @escaping FlutterResult) {
-        guard nativeMidlet == nil else { result(nil); return }
         guard let args = arguments as? [String: Any],
               let jar = args["jar"] as? String, let save = args["save"] as? String,
               let width = args["width"] as? Int, let height = args["height"] as? Int,
@@ -1280,23 +1282,26 @@ private extension JpJpcPlugin {
             let local = try LocalTexture(width: width, height: height)
             let id = registry.register(local.texture)
             guard id >= 0 else { throw JpcError.invalid("Unable to register MIDP texture") }
-            let midlet = NativeMidlet(id: id, texture: local)
-            nativeMidlet = midlet
+            guard let screen = jp_play_screen_create() else {
+                registry.unregisterTexture(id)
+                throw JpcError.invalid("Unable to allocate MIDP screen")
+            }
+            let midlet = NativeMidlet(id: id, texture: local, screen: screen)
+            nativeMidlets[id] = midlet
             local.onFrame = { [weak self, weak midlet] in
                 DispatchQueue.main.async { [weak self, weak midlet] in
-                    guard let self = self, let midlet = midlet, self.nativeMidlet === midlet,
+                    guard let self = self, let midlet = midlet, self.nativeMidlets[id] === midlet,
                           !midlet.stopping else { return }
                     self.registry.textureFrameAvailable(id)
                 }
             }
-            jp_ios_session_prepare()
             nativeQueue.async { [self, midlet] in
                 let code = autoreleasepool {
                     jp_ios_session_run(resources, jar, save, Int32(clamping: fps), sound ? 1 : 0,
                         JpIosTexture(
                             handle: UnsafeRawPointer(Unmanaged.passUnretained(midlet.texture).toOpaque()),
                             width: width, height: height, acquire: nativeAcquire,
-                            stride: nativeStride, finish: nativeFinish))
+                            stride: nativeStride, finish: nativeFinish), midlet.screen)
                 }
                 DispatchQueue.main.async { [self, midlet] in
                     midlet.finished = code
