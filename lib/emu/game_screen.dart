@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../game/keypad.dart';
@@ -148,7 +150,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
     s.removeListener(_t);
     s.saveShot();
     s.foreground = false; // chạy ẩn khi thoát màn hình
-    EmuRuntime.changed.value++;
+    scheduleMicrotask(() => EmuRuntime.changed.value++);
     super.dispose();
   }
 

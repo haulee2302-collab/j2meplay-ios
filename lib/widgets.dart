@@ -82,7 +82,8 @@ class StatusPill extends StatelessWidget {
       child: Row(mainAxisSize: MainAxisSize.min, children: [
         Container(width: small ? 5 : 7, height: small ? 5 : 7, decoration: BoxDecoration(color: color, shape: BoxShape.circle)),
         SizedBox(width: small ? 4 : 6),
-        Text(text, style: TextStyle(color: color, fontSize: small ? 10 : 12, fontWeight: FontWeight.w600)),
+        Flexible(child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis,
+          style: TextStyle(color: color, fontSize: small ? 10 : 12, fontWeight: FontWeight.w600))),
       ]),
     );
   }

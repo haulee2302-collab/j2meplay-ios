@@ -203,6 +203,7 @@ class EmuSession extends ChangeNotifier {
       if (!ready && (state['frame'] == true || nativeScreen != null)) {
         ready = true;
         _set('Đang chạy');
+        EmuRuntime.changed.value++;
       } else if (screenChanged) {
         notifyListeners();
       }
@@ -376,15 +377,16 @@ class EmuRuntime {
     });
   });
 
-  static EmuSession open(LocalInstance inst) {
+  static EmuSession open(LocalInstance inst, {bool foreground = true}) {
     var s = sessions[inst.id];
     if (s == null) {
-      s = EmuSession(inst);
+      s = EmuSession(inst)..foreground = foreground;
       sessions[inst.id] = s;
       s.start();
       changed.value++;
+    } else {
+      s.foreground = foreground;
     }
-    s.foreground = true;
     return s;
   }
 

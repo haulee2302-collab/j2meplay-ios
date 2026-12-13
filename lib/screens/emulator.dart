@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 
+import '../emu/frame_view.dart';
 import '../emu/game_screen.dart';
 import '../emu/net.dart';
 import '../emu/session.dart';
@@ -28,22 +29,58 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   bool loaded = false;
   String? notice;
   Timer? _nt;
+  Future<void> _saving = Future<void>.value();
+  final _scroll = ScrollController();
+  final _viewportKey = GlobalKey();
+  final _syncActionsKey = GlobalKey();
+  final Set<String> _starting = {};
+  final Set<String> _livePreviews = {};
+  final Set<String> checked = {};
+  bool _syncAbove = false;
+  bool _measurePending = false;
+  bool _openingLive = false;
 
   @override
   void initState() {
     super.initState();
     _load();
+    _scroll.addListener(_measureSyncActions);
     EmuRuntime.changed.addListener(_tick);
+    LocalFloats.windows.addListener(_tick);
   }
 
   @override
   void dispose() {
     EmuRuntime.changed.removeListener(_tick);
+    LocalFloats.windows.removeListener(_tick);
+    _scroll.dispose();
     _nt?.cancel();
     super.dispose();
   }
 
-  void _tick() { if (mounted) setState(() {}); }
+  void _tick() {
+    if (!mounted) return;
+    setState(() {
+      _livePreviews.removeWhere((id) => !EmuRuntime.sessions.containsKey(id));
+      checked.removeWhere((id) => EmuRuntime.modeOf(id) != 'hidden' ||
+          LocalFloats.windows.value.any((window) => window.id == id));
+    });
+  }
+
+  void _measureSyncActions() {
+    if (_measurePending) return;
+    _measurePending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _measurePending = false;
+      if (!mounted || !_scroll.hasClients) return;
+      final row = _syncActionsKey.currentContext?.findRenderObject();
+      final viewport = _viewportKey.currentContext?.findRenderObject();
+      if (row is! RenderBox || !row.hasSize || viewport is! RenderBox) return;
+      final bottom = row.localToGlobal(Offset(0, row.size.height), ancestor: viewport).dy;
+      final above = bottom <= 0;
+      if (_syncAbove != above) setState(() => _syncAbove = above);
+    });
+  }
 
   Future<void> _load() async {
     final l = await EmuStore.listInstances();
@@ -52,7 +89,9 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
 
   void _persist(List<LocalInstance> l) {
     setState(() => list = l);
-    EmuStore.saveInstances(l);
+    _saving = _saving.then((_) => EmuStore.saveInstances(l)).catchError((Object error) {
+      if (mounted) _notice('Không lưu được danh sách giả lập');
+    });
   }
 
   void _notice(String m) {
@@ -61,18 +100,58 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     _nt = Timer(const Duration(milliseconds: 3500), () { if (mounted) setState(() => notice = null); });
   }
 
-  Future<void> _open(LocalInstance inst) async {
-    final jars = await EmuStore.listJars();
-    if (!jars.any((j) => j.id == inst.jarId)) {
-      _notice('Chưa chọn file JAR. Hãy mở Kho JAR để chọn game.');
-      return;
+  Future<void> _start(LocalInstance inst) async {
+    if (EmuRuntime.sessions.containsKey(inst.id) || !_starting.add(inst.id)) return;
+    setState(() {});
+    try {
+      final jars = await EmuStore.listJars();
+      if (!mounted) return;
+      final index = list.indexWhere((candidate) => candidate.id == inst.id);
+      if (index < 0 || list[index].jarId != inst.jarId ||
+          EmuRuntime.sessions.containsKey(inst.id)) {
+        return;
+      }
+      if (!jars.any((j) => j.id == inst.jarId)) {
+        _notice('Chưa chọn file JAR. Hãy mở Kho JAR để chọn game.');
+        return;
+      }
+      final started = list[index].copy(lastPlayed: DateTime.now().millisecondsSinceEpoch);
+      _persist([...list]..[index] = started);
+      final session = EmuRuntime.open(started, foreground: false);
+      void reportStartup() {
+        if (!session.ready && !session.stopped) return;
+        session.removeListener(reportStartup);
+        if (mounted && session.error) _notice(session.status);
+      }
+      session.addListener(reportStartup);
+    } finally {
+      _starting.remove(inst.id);
+      if (mounted) setState(() {});
     }
-    if (!EmuRuntime.sessions.containsKey(inst.id)) {
-      _persist(list.map((e) => e.id == inst.id ? e.copy(lastPlayed: DateTime.now().millisecondsSinceEpoch) : e).toList());
+  }
+
+  Future<void> _openLive(LocalInstance inst) async {
+    if (_openingLive || !EmuRuntime.sessions.containsKey(inst.id)) return;
+    _openingLive = true;
+    try {
+      LocalFloats.close(inst.id);
+      await Navigator.push<void>(context, MaterialPageRoute(
+        builder: (_) => LocalGameScreen(
+          inst: inst,
+          onConfig: () => _config(list.firstWhere((item) => item.id == inst.id, orElse: () => inst)),
+        ),
+      ));
+    } finally {
+      _openingLive = false;
     }
-    if (!mounted) return;
-    await Navigator.push(context, MaterialPageRoute(builder: (_) => LocalGameScreen(inst: inst, onConfig: () => _config(inst))));
-    if (mounted) setState(() {});
+  }
+
+  void _primaryAction(LocalInstance inst) {
+    if (EmuRuntime.sessions.containsKey(inst.id)) {
+      unawaited(_openLive(inst));
+    } else {
+      unawaited(_start(inst));
+    }
   }
 
   Future<LocalInstance?> _config(LocalInstance? inst) async {
@@ -111,6 +190,7 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
   }
 
   Future<void> _menu(LocalInstance inst) async {
+    final session = EmuRuntime.sessions[inst.id];
     final v = await showDialog<String>(
       context: context,
       builder: (c) {
@@ -134,9 +214,11 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
             Text('${inst.jarName} · ${inst.width}×${inst.height}', style: TextStyle(fontSize: 12, color: Jp.muted)),
           ]),
           content: Column(mainAxisSize: MainAxisSize.min, children: [
-            entry('open', 'Mở giả lập', JpIcons.play),
+            entry('open', session == null ? 'Khởi động' : 'Xem', JpIcons.play),
             entry('config', 'Cấu hình (kích thước, JAR…)', JpIcons.tune),
             entry('proxy', inst.proxy != null ? 'Proxy (${inst.proxy!.label})' : 'Proxy', JpIcons.globe),
+            if (session != null)
+              entry('stop', 'Tắt J2ME', JpIcons.power, danger: true),
             if (inst.jarId.isNotEmpty)
               entry('clear-data', 'Xóa dữ liệu game', JpIcons.trash, danger: true),
             entry('delete', 'Xóa giả lập', JpIcons.trash, danger: true),
@@ -148,7 +230,14 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     if (v == null || !mounted) return;
     switch (v) {
       case 'open':
-        _open(inst);
+        _primaryAction(inst);
+        break;
+      case 'stop':
+        final ok = await confirmDialog(context, 'Tắt J2ME?', 'Dừng giả lập "${inst.name}".', ok: 'Tắt J2ME', danger: true);
+        if (ok && mounted && identical(EmuRuntime.sessions[inst.id], session)) {
+          LocalFloats.close(inst.id);
+          EmuRuntime.close(inst.id);
+        }
         break;
       case 'config':
         _config(inst);
@@ -181,127 +270,211 @@ class _EmulatorScreenState extends State<EmulatorScreen> {
     }
   }
 
-  final Set<String> checked = {};
+  void _viewSync(List<String> ids) {
+    if (ids.isEmpty) return;
+    Navigator.push<void>(context, MaterialPageRoute(builder: (_) => LocalSyncScreen(ids: ids)));
+  }
 
-  void _viewSync(List<String> ids) => Navigator.push(context, MaterialPageRoute(builder: (_) => LocalSyncScreen(ids: ids)));
+  Widget _syncButtons(List<String> picked, List<String> running, {bool compact = false}) {
+    final style = ButtonStyle(
+      padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6)),
+      minimumSize: WidgetStatePropertyAll(Size(0, compact ? 30 : 36)),
+      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      textStyle: WidgetStatePropertyAll(TextStyle(fontSize: compact ? 11 : 12, fontWeight: FontWeight.w600)),
+    );
+    Widget label(String text) => Text(text, maxLines: 1, overflow: TextOverflow.ellipsis);
+    final chosen = OutlinedButton(
+      style: style,
+      onPressed: picked.isEmpty ? null : () => _viewSync(picked),
+      child: label(compact ? 'Đồng bộ đã chọn (${picked.length})' : 'Xem đã chọn (${picked.length})'),
+    );
+    final all = FilledButton.icon(
+      style: style,
+      onPressed: running.isEmpty ? null : () => _viewSync(running),
+      icon: JpIcon(JpIcons.syncIcon, size: compact ? 13 : 15),
+      label: label(compact ? 'Đồng bộ tất cả (${running.length})' : 'Xem tất cả (${running.length})'),
+    );
+    return compact
+        ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [chosen, const SizedBox(height: 4), all])
+        : Row(children: [Expanded(child: chosen), const SizedBox(width: 8), Expanded(child: all)]);
+  }
 
   @override
   Widget build(BuildContext context) {
-    final hiddenRunning = [for (final i in list) if (EmuRuntime.modeOf(i.id) == 'hidden') i];
-    checked.removeWhere((id) => !hiddenRunning.any((i) => i.id == id));
-    final picked = [for (final i in hiddenRunning) if (checked.contains(i.id)) i.id];
-    final running = list.where((e) => EmuRuntime.sessions.containsKey(e.id)).length;
-    final extent = (MediaQuery.of(context).size.width - 34) / 2 * 3 / 4 + 104;
-    return Stack(children: [
-      ListView(padding: EdgeInsets.zero, children: [
-        HeroHeader(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Row(children: [
-              Container(width: 42, height: 42, alignment: Alignment.center, decoration: BoxDecoration(color: Colors.white.withOpacity(0.2), shape: BoxShape.circle), child: const JpIcon(JpIcons.gamepad, size: 22, color: Colors.white)),
-              const SizedBox(width: 12),
-              Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text('Chạy trên máy', style: TextStyle(color: Colors.white.withOpacity(0.75), fontSize: 12)),
-                const Text('Giả lập J2ME', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
-              ])),
-              const ThemeToggle(),
-            ]),
-            const SizedBox(height: 14),
-            Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Giả lập', style: TextStyle(color: Colors.white.withOpacity(0.8), fontSize: 13)),
-                  Text('${list.length}', style: const TextStyle(color: Colors.white, fontSize: 34, fontWeight: FontWeight.w900)),
-                  Text(running > 0 ? '$running đang chạy' : 'Chạy JAR trên máy', style: const TextStyle(color: Jp.highlight, fontSize: 12, fontWeight: FontWeight.w600)),
-                ])),
-                OutlineButton2('Kho JAR', _jarStore, icon: JpIcons.toolJar, height: 40, color: Colors.white),
-                const SizedBox(width: 6),
-                PrimaryButton('Tạo giả lập', () => _config(null), icon: JpIcons.add, container: Colors.white, content: Jp.primary, height: 40, fontSize: 12),
+    final floatingIds = LocalFloats.windows.value.map((window) => window.id).toSet();
+    final hiddenRunning = [
+      for (final i in list)
+        if (EmuRuntime.sessions[i.id] case final session?)
+          if (session.ready && !session.foreground && !floatingIds.contains(i.id)) i.id,
+    ];
+    final picked = hiddenRunning.where(checked.contains).toList();
+    final running = list.where((e) => EmuRuntime.sessions[e.id]?.ready == true).length;
+    final scaled = MediaQuery.textScalerOf(context);
+    final detailsHeight = 104 + (scaled.scale(14) - 14).clamp(0.0, 100.0) +
+        (scaled.scale(11) - 11).clamp(0.0, 100.0);
+    return LayoutBuilder(builder: (context, box) {
+      final extent = (box.maxWidth - 34) * 3 / 8 + detailsHeight;
+      return Stack(key: _viewportKey, children: [
+        NotificationListener<ScrollMetricsNotification>(
+          onNotification: (_) {
+            _measureSyncActions();
+            return false;
+          },
+          child: CustomScrollView(controller: _scroll, scrollCacheExtent: const ScrollCacheExtent.pixels(0), slivers: [
+            SliverToBoxAdapter(child: HeroHeader(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Row(children: [
+                  Container(width: 42, height: 42, alignment: Alignment.center, decoration: BoxDecoration(color: Colors.white.withOpacity(0.2), shape: BoxShape.circle), child: const JpIcon(JpIcons.gamepad, size: 22, color: Colors.white)),
+                  const SizedBox(width: 12),
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Chạy trên máy', style: TextStyle(color: Colors.white.withOpacity(0.75), fontSize: 12)),
+                    const Text('Giả lập J2ME', style: TextStyle(color: Colors.white, fontSize: 17, fontWeight: FontWeight.w700)),
+                  ]),
+        ),
+                const ThemeToggle(),
               ]),
-            ),
-          ]),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-          child: Row(children: [
-            Text('Giả lập trên máy của bạn', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Jp.text)),
-            const SizedBox(width: 8),
-            Container(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3), decoration: BoxDecoration(color: Jp.primarySoft, borderRadius: BorderRadius.circular(99)), child: Text('${list.length}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Jp.primary))),
-          ]),
-        ),
-        Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+              const SizedBox(height: 14),
+              Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('Giả lập', style: TextStyle(color: Colors.white.withOpacity(0.8), fontSize: 13)),
+                    Text('${list.length}', style: const TextStyle(color: Colors.white, fontSize: 34, fontWeight: FontWeight.w900)),
+                    Text(running > 0 ? '$running đang chạy' : 'Chạy JAR trên máy', style: const TextStyle(color: Jp.highlight, fontSize: 12, fontWeight: FontWeight.w600)),
+                  ])),
+                  OutlineButton2('Kho JAR', _jarStore, icon: JpIcons.toolJar, height: 40, color: Colors.white),
+                  const SizedBox(width: 6),
+                  PrimaryButton('Tạo giả lập', () => _config(null), icon: JpIcons.add, container: Colors.white, content: Jp.primary, height: 40, fontSize: 12),
+                ]),
+              ),
+            ]),
+          )),
+          SliverToBoxAdapter(child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
             child: Row(children: [
-              Expanded(
-                child: SizedBox(
-                  height: 30,
-                  child: OutlinedButton(
-                    onPressed: picked.isEmpty ? null : () => _viewSync(picked),
-                    style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 10), side: BorderSide(color: Jp.lineStrong), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(9))),
-                    child: Text('Xem đã chọn (${picked.length})', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: Jp.primary)),
-                  ),
+              Flexible(child: Text('Giả lập trên máy của bạn', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: Jp.text))),
+              const SizedBox(width: 8),
+              Container(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3), decoration: BoxDecoration(color: Jp.primarySoft, borderRadius: BorderRadius.circular(99)), child: Text('${list.length}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Jp.primary))),
+            ]),
+          )),
+          SliverToBoxAdapter(child: Padding(
+            key: _syncActionsKey,
+            padding: const EdgeInsets.fromLTRB(16, 10, 16, 12),
+            child: _syncButtons(picked, hiddenRunning),
+          )),
+          if (!loaded)
+            const SliverToBoxAdapter(child: Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator(color: Jp.primary))))
+          else if (list.isEmpty)
+            SliverToBoxAdapter(child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 16),
+                decoration: BoxDecoration(color: Jp.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: Jp.line)),
+                child: Column(children: [
+                  Container(width: 48, height: 48, decoration: BoxDecoration(color: Jp.primarySoft, borderRadius: BorderRadius.circular(12)), child: const Center(child: JpIcon(JpIcons.gamepad, size: 24, color: Jp.primary))),
+                  const SizedBox(height: 10),
+                  Text('Chưa có giả lập nào', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Jp.text)),
+                  const SizedBox(height: 2),
+                  Text('Tạo giả lập, chọn file JAR trên máy và chơi ngay — không cần thuê phiên.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Jp.muted)),
+                  const SizedBox(height: 14),
+                  PrimaryButton('Tạo giả lập', () => _config(null), icon: JpIcons.add, height: 36, fontSize: 13),
+                ]),
+              ),
+            ))
+          else
+            SliverPadding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              sliver: SliverGrid(
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 10, mainAxisSpacing: 10, mainAxisExtent: extent),
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final inst = list[index];
+                  return _InstanceCard(
+                    inst,
+                    key: ValueKey(inst.id),
+                    session: EmuRuntime.sessions[inst.id],
+                    starting: _starting.contains(inst.id),
+                    livePreview: _livePreviews.contains(inst.id),
+                    floating: floatingIds.contains(inst.id),
+                    onOpen: () => _primaryAction(inst),
+                    onMenu: () => _menu(inst),
+                    onPreview: () => setState(() {
+                      if (!_livePreviews.remove(inst.id)) _livePreviews.add(inst.id);
+                    }),
+                    checked: checked.contains(inst.id),
+                    onCheck: (value) => setState(() {
+                      if (value) {
+                        checked.add(inst.id);
+                      } else {
+                        checked.remove(inst.id);
+                      }
+                    }),
+                  );
+                },
+                  childCount: list.length,
+                  addAutomaticKeepAlives: false,
+                  findChildIndexCallback: (key) {
+                    if (key is! ValueKey<String>) return null;
+                    final index = list.indexWhere((inst) => inst.id == key.value);
+                    return index < 0 ? null : index;
+                  },
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(child: PrimaryButton('Xem tất cả (${hiddenRunning.length})', hiddenRunning.isEmpty ? null : () => _viewSync([for (final i in hiddenRunning) i.id]), icon: JpIcons.syncIcon, height: 30, fontSize: 12)),
-            ]),
-          ),
-        if (!loaded)
-          const Padding(padding: EdgeInsets.all(40), child: Center(child: CircularProgressIndicator(color: Jp.primary)))
-        else if (list.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(vertical: 26, horizontal: 16),
-              decoration: BoxDecoration(color: Jp.surface, borderRadius: BorderRadius.circular(12), border: Border.all(color: Jp.line)),
-              child: Column(children: [
-                Container(width: 48, height: 48, decoration: BoxDecoration(color: Jp.primarySoft, borderRadius: BorderRadius.circular(12)), child: const Center(child: JpIcon(JpIcons.gamepad, size: 24, color: Jp.primary))),
-                const SizedBox(height: 10),
-                Text('Chưa có giả lập nào', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: Jp.text)),
-                const SizedBox(height: 2),
-                Text('Tạo giả lập, chọn file JAR trên máy và chơi ngay — không cần thuê phiên.', textAlign: TextAlign.center, style: TextStyle(fontSize: 12, color: Jp.muted)),
-                const SizedBox(height: 14),
-                PrimaryButton('Tạo giả lập', () => _config(null), icon: JpIcons.add, height: 36, fontSize: 13),
-              ]),
             ),
-          )
-        else
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            child: GridView.builder(
-              padding: EdgeInsets.zero,
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: list.length,
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 10, mainAxisSpacing: 10, mainAxisExtent: extent),
-              itemBuilder: (c, i) => _InstanceCard(list[i], onOpen: () => _open(list[i]), onMenu: () => _menu(list[i]), checked: checked.contains(list[i].id), onCheck: (v) => setState(() { if (v) { checked.add(list[i].id); } else { checked.remove(list[i].id); } })),
+          SliverToBoxAdapter(child: SizedBox(height: hiddenRunning.isEmpty ? 28 : 94)),
+        ])),
+        if (_syncAbove && hiddenRunning.isNotEmpty)
+          Positioned(
+            key: const ValueKey('local-floating-sync'),
+            bottom: 12,
+            right: 12,
+            width: 164,
+            child: Material(
+              color: Jp.surface,
+              elevation: 6,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: _syncButtons(picked, hiddenRunning, compact: true),
+              ),
             ),
           ),
-        const SizedBox(height: 28),
-      ]),
-      if (notice != null)
-        Positioned(
-          top: topInset(context) + 8, right: 10, left: 40,
-          child: Align(
-            alignment: Alignment.topRight,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-              decoration: BoxDecoration(color: const Color(0xFF14365D), borderRadius: BorderRadius.circular(10), boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 6)]),
-              child: Text(notice!, style: const TextStyle(color: Colors.white, fontSize: 13)),
+        if (notice != null)
+          Positioned(
+            top: topInset(context) + 8, right: 10, left: 40,
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                decoration: BoxDecoration(color: const Color(0xFF14365D), borderRadius: BorderRadius.circular(10), boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 6)]),
+                child: Text(notice!, style: const TextStyle(color: Colors.white, fontSize: 13)),
+              ),
             ),
           ),
-        ),
-    ]);
+      ]);
+    });
   }
 }
 
 class _InstanceCard extends StatefulWidget {
   final LocalInstance inst;
-  final VoidCallback onOpen, onMenu;
-  final bool checked;
+  final EmuSession? session;
+  final VoidCallback onOpen, onMenu, onPreview;
+  final bool checked, starting, livePreview, floating;
   final void Function(bool) onCheck;
-  const _InstanceCard(this.inst, {required this.onOpen, required this.onMenu, this.checked = false, required this.onCheck});
+  const _InstanceCard(
+    this.inst, {
+    super.key,
+    required this.session,
+    required this.starting,
+    required this.livePreview,
+    required this.floating,
+    required this.onPreview,
+    required this.onOpen,
+    required this.onMenu,
+    required this.checked,
+    required this.onCheck,
+  });
   @override
   State<_InstanceCard> createState() => _InstanceCardState();
 }
@@ -309,6 +482,7 @@ class _InstanceCard extends StatefulWidget {
 class _InstanceCardState extends State<_InstanceCard> {
   File? icon;
   Uint8List? shot;
+  int _fileRequest = 0;
 
   @override
   void initState() {
@@ -328,26 +502,47 @@ class _InstanceCardState extends State<_InstanceCard> {
     super.didUpdateWidget(old);
     if (old.inst.jarId != widget.inst.jarId) {
       shot = null;
-      imageCache.clear();
-      imageCache.clearLiveImages();
+      icon = null;
       _files();
     }
   }
 
   Future<void> _files() async {
+    final request = ++_fileRequest;
     final i = widget.inst;
     final s = await EmuStore.shot(i.id);
     final ic = i.jarId.isEmpty ? null : await EmuStore.iconFile(i.jarId);
     Uint8List? bytes;
     try { bytes = s.existsSync() ? await s.readAsBytes() : null; } catch (_) {}
-    if (mounted) setState(() { shot = bytes; icon = (ic != null && ic.existsSync()) ? ic : null; });
+    if (mounted && request == _fileRequest) {
+      setState(() { shot = bytes; icon = (ic != null && ic.existsSync()) ? ic : null; });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final inst = widget.inst;
-    final mode = EmuRuntime.modeOf(inst.id);
-    final status = mode == 'hidden' ? 'Chạy ẩn' : (mode == 'foreground' ? 'Đang chạy' : 'Đã dừng');
+    final session = widget.session;
+    final running = session?.ready == true;
+    final hidden = running && !session!.foreground && !widget.floating;
+    final status = widget.starting || (session != null && !running)
+        ? 'Đang khởi động'
+        : hidden
+            ? 'Chạy ẩn'
+            : running
+                ? (widget.floating ? 'Cửa sổ nổi' : 'Đang chạy')
+                : 'Đã dừng';
+    final Widget poster;
+    if (shot case final bytes?) {
+      poster = Image.memory(bytes, fit: BoxFit.contain, filterQuality: FilterQuality.none, gaplessPlayback: true);
+    } else if (icon case final file?) {
+      poster = Center(child: Image.file(file, width: 56, height: 56, filterQuality: FilterQuality.none));
+    } else {
+      poster = FractionallySizedBox(
+        widthFactor: .7,
+        child: Opacity(opacity: .35, child: Image.asset('assets/jp_logo.png', fit: BoxFit.contain)),
+      );
+    }
     Widget badge(String t, {double fs = 10}) => Container(
           padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
           decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(5)),
@@ -361,28 +556,64 @@ class _InstanceCardState extends State<_InstanceCard> {
           aspectRatio: 4 / 3,
           child: Stack(fit: StackFit.expand, children: [
             Container(color: Jp.gameBg),
-            if (shot != null)
-              Image.memory(shot!, fit: BoxFit.cover, filterQuality: FilterQuality.none, gaplessPlayback: true)
-            else if (icon != null)
-              Center(child: Image.file(icon!, width: 56, height: 56, filterQuality: FilterQuality.none))
+            if (widget.livePreview && session != null)
+              ListenableBuilder(
+                listenable: session,
+                builder: (_, __) => EmuFrameView(session: session, builder: (_) {
+                  if (session.hasMidpScreen) {
+                    return const Center(child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 8),
+                      child: Text('Bấm Xem để dùng biểu mẫu game', textAlign: TextAlign.center,
+                        style: TextStyle(color: Colors.white, fontSize: 11)),
+                    ));
+                  }
+                  if (session.frame.value == null) return poster;
+                  return Center(child: AspectRatio(
+                    aspectRatio: inst.width / inst.height,
+                    child: EmuFramePixels(session),
+                  ));
+                }),
+              )
             else
-              Center(child: JpIcon(JpIcons.toolJar, size: 36, color: Colors.white.withOpacity(0.6))),
-            if (shot != null && icon != null)
+              poster,
+            if (!running && shot != null && icon != null)
               Positioned(left: 6, bottom: 6, child: Container(width: 28, height: 28, padding: const EdgeInsets.all(2), decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: BorderRadius.circular(6)), child: Image.file(icon!, filterQuality: FilterQuality.none))),
-            Positioned(left: 6, top: 6, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              StatusPill(status, mode.isNotEmpty ? Jp.success : Jp.muted, white: true),
+            Positioned(left: 6, top: 6, right: hidden ? 42 : 6, child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              StatusPill(status, running ? Jp.success : Jp.muted, white: true),
               if (inst.proxy != null) Padding(padding: const EdgeInsets.only(top: 3), child: badge(inst.proxy!.label, fs: 9)),
             ])),
-            if (mode == 'hidden')
+            if (hidden)
               Positioned(
-                right: 8, top: 8,
-                child: GestureDetector(
-                  onTap: () => widget.onCheck(!widget.checked),
-                  child: Container(
-                    width: 20, height: 20,
-                    decoration: BoxDecoration(color: widget.checked ? Jp.primary : Colors.white.withOpacity(0.9), borderRadius: BorderRadius.circular(4), border: Border.all(color: widget.checked ? Jp.primary : Jp.muted)),
-                    child: widget.checked ? const Icon(Icons.check, size: 14, color: Colors.white) : null,
+                right: 4, top: 4,
+                child: Tooltip(
+                  message: 'Chọn ${inst.name} để đồng bộ',
+                  child: Checkbox(
+                    value: widget.checked,
+                    onChanged: (v) => widget.onCheck(v == true),
+                    visualDensity: VisualDensity.compact,
+                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    fillColor: WidgetStateProperty.resolveWith(
+                      (states) => states.contains(WidgetState.selected) ? Jp.primary : Colors.white,
+                    ),
                   ),
+                ),
+              ),
+            if (running)
+              Positioned(
+                left: 4,
+                bottom: 4,
+                child: IconButton(
+                  tooltip: widget.livePreview ? 'Tạm dừng xem live' : 'Phát hình live tại thẻ',
+                  onPressed: widget.onPreview,
+                  style: IconButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    backgroundColor: const Color(0xC0000000),
+                    iconSize: 20,
+                    minimumSize: const Size(36, 36),
+                    padding: EdgeInsets.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  icon: Icon(widget.livePreview ? Icons.pause : Icons.play_arrow),
                 ),
               ),
             Positioned(right: 6, bottom: 6, child: badge('${inst.width}×${inst.height}')),
@@ -394,14 +625,32 @@ class _InstanceCardState extends State<_InstanceCard> {
             Text(inst.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: Jp.text)),
             Padding(padding: const EdgeInsets.only(top: 2, bottom: 8), child: Text(inst.jarName.isEmpty ? 'Chưa chọn JAR' : inst.jarName, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 11, color: Jp.muted))),
             Row(children: [
-              Expanded(child: PrimaryButton(mode.isEmpty ? 'Khởi chạy' : 'Xem', widget.onOpen, height: 30, fontSize: 12)),
+              Expanded(
+                child: SizedBox(
+                  height: 30,
+                  child: FilledButton(
+                    onPressed: widget.starting ? null : widget.onOpen,
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                    child: Text(widget.starting ? 'Đang chờ…' : (session == null ? 'Khởi động' : 'Xem'),
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                  ),
+                ),
+              ),
               const SizedBox(width: 6),
               SizedBox(
                 width: 30, height: 30,
-                child: OutlinedButton(
-                  onPressed: widget.onMenu,
-                  style: OutlinedButton.styleFrom(padding: EdgeInsets.zero, side: BorderSide(color: Jp.lineStrong), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
-                  child: const JpIcon(JpIcons.more, size: 16, color: Jp.primary),
+                child: Tooltip(
+                  message: 'Chức năng',
+                  child: OutlinedButton(
+                    onPressed: widget.onMenu,
+                    style: OutlinedButton.styleFrom(padding: EdgeInsets.zero, side: BorderSide(color: Jp.lineStrong), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8))),
+                    child: const JpIcon(JpIcons.more, size: 16, color: Jp.primary),
+                  ),
                 ),
               ),
             ]),

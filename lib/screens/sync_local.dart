@@ -99,7 +99,7 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
   void _restart(EmuSession s) {
     final inst = s.inst;
     EmuRuntime.close(inst.id);
-    EmuRuntime.open(inst).foreground = false;
+    EmuRuntime.open(inst, foreground: false);
     setState(() {});
   }
 

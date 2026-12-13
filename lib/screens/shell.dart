@@ -30,7 +30,10 @@ class _MainShellState extends State<MainShell> {
       0: RentalsScreen(key: ValueKey('r$reload'), onLogout: widget.onLogout),
       1: const JarsScreen(),
       2: ProfileScreen(key: ValueKey('p$reload'), onLogout: widget.onLogout, onOpenRentals: () => setState(() => tab = 0)),
-      3: EmulatorScreen(onOpenRentals: () => setState(() => tab = 0), onOpenJars: () => setState(() => tab = 1)),
+      3: TickerMode(
+        enabled: tab == 3,
+        child: EmulatorScreen(onOpenRentals: () => setState(() => tab = 0), onOpenJars: () => setState(() => tab = 1)),
+      ),
     };
     return PopScope(
       canPop: tab == 0,
