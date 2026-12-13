@@ -59,10 +59,24 @@ jobs:
           java-version: '21'
 
       - name: Kiểm thử miniJVM và MIDP
+        id: minijvm_host
         run: |
-          cmake -S native/minijvm -B "$RUNNER_TEMP/minijvm-host" -DCMAKE_BUILD_TYPE=Release -DJ2MEPLAY_MINIJVM_HOST_CHECK=ON
+          cmake -S native/minijvm -B "$RUNNER_TEMP/minijvm-host" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DJ2MEPLAY_MINIJVM_HOST_CHECK=ON
           cmake --build "$RUNNER_TEMP/minijvm-host" --parallel
           ctest --test-dir "$RUNNER_TEMP/minijvm-host" --output-on-failure
+          ctest --test-dir "$RUNNER_TEMP/minijvm-host" -R '^miniJVM.multiple_vms$' --repeat until-fail:5 --output-on-failure
+
+      - name: Ghi stack native khi kiểm thử miniJVM lỗi
+        if: failure() && steps.minijvm_host.outcome == 'failure'
+        run: |
+          cd "$RUNNER_TEMP/minijvm-host"
+          test -x ./j2meplay_minijvm_multi_check || exit 0
+          for attempt in 1 2 3 4 5; do
+            lldb --batch -o run -k 'thread backtrace all' -- ./j2meplay_minijvm_multi_check \
+              minijvm_rt.jar j2me_api.jar:lifecycle-check.jar > "lldb-$attempt.log" 2>&1 || true
+            cat "lldb-$attempt.log"
+            if grep -Eq 'stop reason = (EXC_|signal SIG)' "lldb-$attempt.log"; then break; fi
+          done
 
       - name: Biên dịch và đóng gói miniJVM cho iPhone
         run: |
