@@ -15,16 +15,31 @@ file(GLOB sources CONFIGURE_DEPENDS
   "${vm}/jvm/*.c" "${vm}/utils/*.c"
   "${vm}/utils/https/*.c" "${vm}/utils/https/mbedtls/library/*.c"
 )
+set(vm_init "${vm}/jvm/jvm.c")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${vm_init}")
+file(READ "${vm_init}" vm_init_source)
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-  set(vm_init "${vm}/jvm/jvm.c")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${vm_init}")
-  file(READ "${vm_init}" vm_init_source)
   string(REPLACE "    os_setup_crash_handler();" "" vm_init_source "${vm_init_source}")
   string(REGEX REPLACE "    signal\\(SIG(ABRT|FPE|SEGV|TERM|PIPE),[^\n]*\n" "" vm_init_source "${vm_init_source}")
-  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c" CONTENT "@vm_init_source@" @ONLY)
-  list(REMOVE_ITEM sources "${vm_init}")
-  list(APPEND sources "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c")
 endif()
+# The bootstrap Thread is invisible to the collector until jthread_init adds
+# its runtime to the thread list. Keep the initial collector idle until then.
+set(gc_start "    //启动垃圾回收\n    gc_resume(jvm->collector);")
+set(thread_ready "    runtime->thrd_info->thread_status = THREAD_STATUS_RUNNING;\n}")
+string(FIND "${vm_init_source}" "${gc_start}" gc_start_offset)
+string(FIND "${vm_init_source}" "${thread_ready}" thread_ready_offset)
+if(gc_start_offset LESS 0 OR thread_ready_offset LESS 0)
+  message(FATAL_ERROR "Unsupported miniJVM thread bootstrap")
+endif()
+string(REPLACE "${gc_start}" "" vm_init_source "${vm_init_source}")
+string(REPLACE "${thread_ready}" [=[    runtime->thrd_info->thread_status = THREAD_STATUS_RUNNING;
+    if (runtime->jvm->collector->_garbage_thread_status == GARBAGE_THREAD_PAUSE) {
+        gc_resume(runtime->jvm->collector);
+    }
+}]=] vm_init_source "${vm_init_source}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c" CONTENT "@vm_init_source@" @ONLY)
+list(REMOVE_ITEM sources "${vm_init}")
+list(APPEND sources "${CMAKE_CURRENT_BINARY_DIR}/EmbeddedJvm.c")
 # Use the same interpreter on the test host and on iOS.
 file(READ "${vm}/jvm/jit.h" jit_header)
 string(REPLACE "#define JIT_ENABLE 01" "#define JIT_ENABLE 0" jit_header "${jit_header}")

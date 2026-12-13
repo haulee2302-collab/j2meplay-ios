@@ -1,4 +1,5 @@
 #include "PlayScreen.h"
+#include "garbage.h"
 #include "jvm_util.h"
 #include "tinycthread.h"
 
@@ -69,6 +70,11 @@ int main(int argc, char **argv) {
         if (!session->vm) { result = 1; break; }
         session->vm->max_heap_size = 32 * 1024 * 1024;
         if (jvm_init(session->vm, argv[1], argv[2]) != 0) { result = 1; break; }
+        if (session->vm->collector->_garbage_thread_status != GARBAGE_THREAD_PAUSE) {
+            fprintf(stderr, "GC started before the first guest thread was registered\n");
+            result = 1;
+            break;
+        }
         snprintf(session->token, sizeof session->token, "%d", i + 1);
         sys_properties_set_c(session->vm, "j2meplay.test.session", session->token);
         session->screen = jp_play_screen_create();
