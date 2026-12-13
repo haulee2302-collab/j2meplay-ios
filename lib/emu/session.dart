@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' as ui show Offset, Size;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -681,6 +682,16 @@ class EmuSession extends ChangeNotifier {
   void suspendView() {
     if (_stopped) return;
     _releaseFrame();
+  }
+
+  void pointerInViewport(String phase, ui.Offset position, ui.Size viewport) {
+    if (!(viewport.width > 0 && viewport.height > 0) ||
+        !viewport.isFinite || !position.isFinite) {
+      return;
+    }
+    final x = (position.dx / viewport.width * inst.width).clamp(0, inst.width - 1).toInt();
+    final y = (position.dy / viewport.height * inst.height).clamp(0, inst.height - 1).toInt();
+    pointer(phase, x, y);
   }
 
   void pointer(String phase, int x, int y) {

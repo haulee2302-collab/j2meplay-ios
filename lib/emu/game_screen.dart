@@ -249,7 +249,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                       child: Container(
                         color: Jp.surface,
                         child: LayoutBuilder(builder: (ctx, box) {
-                          void touch(String ph, Offset p) => s.pointer(ph, (p.dx / box.maxWidth * inst.width).clamp(0, inst.width - 1).toInt(), (p.dy / box.maxHeight * inst.height).clamp(0, inst.height - 1).toInt());
+                          void touch(String ph, Offset p) => s.pointerInViewport(ph, p, box.biggest);
                           return EmuFrameView(session: s, builder: (_) => Stack(fit: StackFit.expand, children: [
                             if (s.frame.value != null && !s.hasMidpScreen)
                               Listener(

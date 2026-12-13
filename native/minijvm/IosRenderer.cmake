@@ -21,6 +21,31 @@ string(REPLACE "arr->arr_body" "jarray_body(arr)" render_source "${render_source
 string(REPLACE "xArr->arr_body" "jarray_body(xArr)" render_source "${render_source}")
 string(REPLACE "yArr->arr_body" "jarray_body(yArr)" render_source "${render_source}")
 string(REPLACE "arr->arr_length" "jarray_length(arr)" render_source "${render_source}")
+# Reuse the bitmap snapshot of a decoded immutable image between sprite blits.
+string(REPLACE "typedef struct RenderImage {\n    CGContextRef ctx;"
+  "typedef struct RenderImage {\n    CGContextRef ctx;\n    CGImageRef snapshot;"
+  render_source "${render_source}")
+string(REPLACE "CGImageRef cgImage = CGBitmapContextCreateImage(img->ctx);"
+  "CGImageRef cgImage = snapshot_image(img);" render_source "${render_source}")
+string(REPLACE "    CGContextRef ictx = img->ctx;\n" "" render_source "${render_source}")
+string(REPLACE "CGImageRef fullImage = CGBitmapContextCreateImage(ictx);"
+  "CGImageRef fullImage = snapshot_image(img);" render_source "${render_source}")
+string(REPLACE "    CGContextDrawImage(img->ctx, CGRectMake(0, 0, img->width, img->height), cgImage);\n    CGImageRelease(cgImage);"
+  "    CGContextDrawImage(img->ctx, CGRectMake(0, 0, img->width, img->height), cgImage);\n    CGImageRelease(cgImage);\n    img->snapshot = CGBitmapContextCreateImage(img->ctx);"
+  render_source "${render_source}")
+string(REPLACE "        CGContextRef ctx = img->ctx;"
+  "        if (img->snapshot) CGImageRelease(img->snapshot);\n        CGContextRef ctx = img->ctx;"
+  render_source "${render_source}")
+string(REPLACE "        if (img->ctx) { CGContextRelease(img->ctx); img->ctx = NULL; }"
+  "        if (img->snapshot) CGImageRelease(img->snapshot);\n        if (img->ctx) { CGContextRelease(img->ctx); img->ctx = NULL; }"
+  render_source "${render_source}")
+string(REPLACE "static s32 n_drawImage(Runtime *runtime, JClass *clazz)" [=[
+static CGImageRef snapshot_image(RenderImage *img) {
+    return img->snapshot ? CGImageRetain(img->snapshot) : CGBitmapContextCreateImage(img->ctx);
+}
+
+static s32 n_drawImage(Runtime *runtime, JClass *clazz)]=] render_source "${render_source}")
+
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/JpIosRenderer.m" CONTENT [=[
 #include <stdatomic.h>
 #include "IosRenderer.h"

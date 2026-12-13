@@ -90,6 +90,7 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
             jp_play_screen_register(jvm);
             int check = !strcmp(main_name, "javax.microedition.lcdui.PlayScreenCheck");
             if (check) {
+                jp_host_canvas_register(jvm);
                 jp_play_screen_post("1\ntext\n0\nMật khẩu\nDòng 2");
                 jp_play_screen_post("2\ntext\n0\nemail");
                 jp_play_screen_post("3\nselect\n1\n1");
@@ -103,8 +104,8 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
             }
             jp_play_screen_reset();]=] launcher "${launcher}")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/HostLauncher.c"
-       CONTENT "#include \"PlayScreen.h\"\n#include \"IosSession.h\"\n@launcher@" @ONLY)
-  add_executable(j2meplay_minijvm_host "${CMAKE_CURRENT_BINARY_DIR}/HostLauncher.c" PlayScreen.c)
+       CONTENT "#include \"PlayScreen.h\"\n#include \"IosSession.h\"\nvoid jp_host_canvas_register(MiniJVM *vm);\n@launcher@" @ONLY)
+  add_executable(j2meplay_minijvm_host "${CMAKE_CURRENT_BINARY_DIR}/HostLauncher.c" PlayScreen.c HostCanvas.c)
   target_include_directories(j2meplay_minijvm_host PRIVATE "${vm}")
   if(MSVC)
     target_compile_options(j2meplay_minijvm_host PRIVATE /utf-8)

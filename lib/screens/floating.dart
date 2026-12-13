@@ -360,7 +360,7 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
             AspectRatio(
               aspectRatio: inst.width / inst.height,
               child: LayoutBuilder(builder: (ctx, box) {
-                void touch(String ph, Offset p) => ses.pointer(ph, (p.dx / box.maxWidth * inst.width).clamp(0, inst.width - 1).toInt(), (p.dy / box.maxHeight * inst.height).clamp(0, inst.height - 1).toInt());
+                void touch(String ph, Offset p) => ses.pointerInViewport(ph, p, box.biggest);
                 return EmuFrameView(session: ses, builder: (_) => Stack(fit: StackFit.expand, children: [
                   Container(color: Jp.bgFaint),
                   if (ses.frame.value != null && !ses.hasMidpScreen)

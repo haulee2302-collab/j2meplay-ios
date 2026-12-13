@@ -86,7 +86,7 @@ class _LocalSyncScreenState extends State<LocalSyncScreen> {
       return;
     }
     for (final g in _targets(id)) {
-      g.pointer(phase, (p.dx / size.width * g.inst.width).clamp(0, g.inst.width - 1).toInt(), (p.dy / size.height * g.inst.height).clamp(0, g.inst.height - 1).toInt());
+      g.pointerInViewport(phase, p, size);
     }
   }
 
