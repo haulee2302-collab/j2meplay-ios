@@ -18,6 +18,7 @@ typedef struct JpPlayScreen JpPlayScreen;
 JpPlayScreen *jp_play_screen_create(void);
 void jp_play_screen_destroy(JpPlayScreen *screen);
 char *jp_play_screen_copy(JpPlayScreen *screen);
+char *jp_play_screen_copy_failure(JpPlayScreen *screen);
 void jp_play_screen_free(char *text);
 int jp_play_screen_post(JpPlayScreen *screen, const char *event);
 void jp_play_screen_stop(JpPlayScreen *screen);

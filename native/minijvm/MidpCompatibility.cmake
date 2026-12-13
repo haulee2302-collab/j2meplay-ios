@@ -68,6 +68,25 @@ function(j2meplay_midp_compatibility sources root)
     list(REMOVE_ITEM files "${source}")
     list(APPEND files "${overlays}/${name}.java")
   endforeach()
+  set(runner "${root}/javax/microedition/shell/MIDletRunner.java")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${runner}")
+  file(READ "${runner}" java)
+  string(REPLACE "public class MIDletRunner {" [=[public class MIDletRunner {
+    private static native void reportFailure(String failure);
+
+    private static void report(Throwable error) {
+        String name = error.getClass().getName();
+        String detail = error.getMessage();
+        reportFailure(detail == null || detail.length() == 0 ? name : name + ": " + detail);
+    }
+]=] java "${java}")
+  string(REPLACE "        } catch (Exception e) {\n            System.out.println" "        } catch (Throwable e) {\n            report(e);\n            System.out.println" java "${java}")
+  string(REPLACE "        } catch (MIDletStateChangeException e) {" "        } catch (MIDletStateChangeException e) {\n            report(e);" java "${java}")
+  string(REPLACE "                System.out.println(\"[MIDletRunner] ERROR: No MIDlet class found in manifest\");"
+    "                reportFailure(\"JAR thiếu lớp MIDlet trong MANIFEST\");" java "${java}")
+  file(CONFIGURE OUTPUT "${overlays}/MIDletRunner.java" CONTENT "@java@" @ONLY)
+  list(REMOVE_ITEM files "${runner}")
+  list(APPEND files "${overlays}/MIDletRunner.java")
   list(APPEND files "${CMAKE_CURRENT_SOURCE_DIR}/PlayScreen.java" "${CMAKE_CURRENT_SOURCE_DIR}/PlayFrameClock.java")
   set(${sources} "${files}" PARENT_SCOPE)
 endfunction()

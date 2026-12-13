@@ -188,8 +188,9 @@ class EmuSession extends ChangeNotifier {
       if (_nativeId != id || _stopped) return;
       final exit = state?['exit'];
       if (exit != null || state == null) {
-        final normal = exit == 0 && ready;
-        _finish(normal ? 'Game đã thoát' : 'Không chạy được game bằng miniJVM ($exit)', err: !normal);
+        final failure = state?['failure'] as String?;
+        final normal = exit == 0 && ready && failure == null;
+        _finish(normal ? 'Game đã thoát' : 'Không chạy được game bằng miniJVM (${failure ?? exit})', err: !normal);
         return;
       }
       var screenChanged = false;

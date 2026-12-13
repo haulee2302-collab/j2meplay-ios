@@ -29,10 +29,26 @@ endif()
 file(READ "${vm}/jvm/jit.h" jit_header)
 string(REPLACE "#define JIT_ENABLE 01" "#define JIT_ENABLE 0" jit_header "${jit_header}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jit.h" CONTENT "@jit_header@" @ONLY)
-foreach(module jit class_load interpreter)
-  set(original "${vm}/jvm/${module}.c")
+foreach(path jvm/jit jvm/class_load jvm/interpreter utils/utf8_string)
+  get_filename_component(module "${path}" NAME)
+  set(original "${vm}/${path}.c")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
   file(READ "${original}" java_core)
+  if(module STREQUAL "utf8_string")
+    # Java Strings may contain U+0000. Decode the entire byte span.
+    set(decoder [=[    while (*pInput) {
+        //*Unic = 0x0; // 把 *Unic 初始化为全零
+        s32 utfbytes = enc_get_utf8_size(pInput);
+        if (utfbytes < 1) {]=])
+    string(FIND "${java_core}" "${decoder}" decoder_offset)
+    if(decoder_offset LESS 0)
+      message(FATAL_ERROR "Unsupported miniJVM UTF-8 decoder")
+    endif()
+    string(REPLACE "${decoder}" [=[    const c8 *end = pInput + ustr->length;
+    while (pInput < end) {
+        s32 utfbytes = enc_get_utf8_size(pInput);
+        if (utfbytes < 1 || utfbytes > end - pInput) {]=] java_core "${java_core}")
+  endif()
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/${module}.c" CONTENT "@java_core@" @ONLY)
   list(REMOVE_ITEM sources "${original}")
   list(APPEND sources "${CMAKE_CURRENT_BINARY_DIR}/${module}.c")
@@ -81,6 +97,8 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
   file(GLOB_RECURSE runtime_resources CONFIGURE_DEPENDS "${runtime}/resource/*")
   include(RuntimeCompatibility.cmake)
   j2meplay_runtime_compatibility(runtime_java "${runtime}")
+  include(LegacyLibrary.cmake)
+  j2meplay_legacy_library(runtime_java "${runtime}")
   set(javac_args "${CMAKE_CURRENT_BINARY_DIR}/runtime-sources.txt")
   string(REPLACE ";" "\"\n\"" runtime_java_quoted "${runtime_java}")
   file(GENERATE OUTPUT "${javac_args}" CONTENT "\"${runtime_java_quoted}\"\n")
@@ -110,6 +128,12 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
                 jp_play_screen_post(play_screen, "3\ncommand\n0\n");
             }
             ret = call_main(jvm, main_name, java_para);
+            char *failure = jp_play_screen_copy_failure(play_screen);
+            if (failure) {
+                fprintf(stderr, "MIDlet failure: %s\n", failure);
+                jp_play_screen_free(failure);
+                ret = 1;
+            }
             if (check) {
                 char *screen = jp_play_screen_copy(play_screen);
                 if (!screen || !strstr(screen, "MIDP input verified")) ret = 1;
@@ -155,6 +179,11 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
   add_test(NAME miniJVM.midlet COMMAND j2meplay_minijvm_host
     -bootclasspath "${runtime_jar}" -cp "${midp_jar}${classpath_separator}${midlet_jar}"
     javax.microedition.shell.MIDletRunner "${midlet_jar}")
+  add_test(NAME miniJVM.midlet_failure COMMAND j2meplay_minijvm_host
+    -bootclasspath "${runtime_jar}" -cp "${midp_jar}${classpath_separator}${midlet_jar}"
+    javax.microedition.shell.MIDletRunner "${midlet_jar}" LifecycleCheck$Broken)
+  set_tests_properties(miniJVM.midlet_failure PROPERTIES TIMEOUT 30
+    PASS_REGULAR_EXPRESSION "MIDlet failure: java.lang.NoSuchMethodError: missing game API")
   set_tests_properties(miniJVM.midlet PROPERTIES TIMEOUT 30
     PASS_REGULAR_EXPRESSION "MIDlet lifecycle complete")
   add_test(NAME miniJVM.lcdui COMMAND j2meplay_minijvm_host

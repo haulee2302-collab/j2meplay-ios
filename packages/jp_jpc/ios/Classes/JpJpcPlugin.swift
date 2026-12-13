@@ -145,7 +145,12 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
         case "nativeStatus":
             guard let midlet = nativeSession(call.arguments) else { result(nil); return }
             if let exitCode = midlet.finished {
-                result(["exit": Int(exitCode)])
+                var status: [String: Any] = ["exit": Int(exitCode)]
+                if let raw = jp_play_screen_copy_failure(midlet.screen) {
+                    status["failure"] = String(validatingUTF8: raw)
+                    jp_play_screen_free(raw)
+                }
+                result(status)
             } else {
                 var status: [String: Any] = ["frame": midlet.texture.hasPixels]
                 let snapshot: String?

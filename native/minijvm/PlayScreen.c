@@ -17,6 +17,7 @@ struct JpPlayScreen {
     MiniJVM *vm;
     struct JpPlayScreen *next;
     char *snapshot;
+    char *failure;
     char *events[EVENT_CAPACITY];
     unsigned int head;
     unsigned int count;
@@ -210,6 +211,7 @@ void jp_play_screen_destroy(JpPlayScreen *screen) {
     if (!screen) return;
     jp_play_screen_unbind(screen);
     free(screen->snapshot);
+    free(screen->failure);
     for (unsigned int i = 0; i < screen->count; ++i) {
         free(screen->events[(screen->head + i) % EVENT_CAPACITY]);
     }
@@ -306,8 +308,34 @@ static s32 poll(Runtime *runtime, JClass *clazz) {
     return RUNTIME_STATUS_NORMAL;
 }
 
+char *jp_play_screen_copy_failure(JpPlayScreen *screen) {
+    if (!screen) return NULL;
+    spin_lock(&lock);
+    char *copy = screen->failure ? copy_string(screen->failure) : NULL;
+    spin_unlock(&lock);
+    return copy;
+}
+
+static s32 report_failure(Runtime *runtime, JClass *clazz) {
+    JniEnv *env = runtime->jnienv;
+    Instance *message = env->localvar_getRefer(runtime->localvar, 0);
+    if (!message) return RUNTIME_STATUS_NORMAL;
+    Utf8String *utf8 = utf8_create();
+    env->jstring_2_utf8(message, utf8, runtime);
+    char *copy = copy_string(utf8_cstr(utf8));
+    utf8_destroy(utf8);
+
+    spin_lock(&lock);
+    JpPlayScreen *screen = find_screen(runtime->jvm);
+    if (screen && !screen->failure) screen->failure = copy;
+    else free(copy);
+    spin_unlock(&lock);
+    return RUNTIME_STATUS_NORMAL;
+}
+
 int jp_play_screen_register(MiniJVM *vm, JpPlayScreen *screen) {
     static java_native_method methods[] = {
+        {"javax/microedition/shell/MIDletRunner", "reportFailure", "(Ljava/lang/String;)V", report_failure},
         {"javax/microedition/lcdui/PlayScreen", "present", "(Ljava/lang/String;)V", present},
         {"javax/microedition/lcdui/PlayScreen", "poll", "()Ljava/lang/String;", poll},
         {"javax/microedition/lcdui/NativeBridge", "pollInputEvent", "()[I", poll_input},
