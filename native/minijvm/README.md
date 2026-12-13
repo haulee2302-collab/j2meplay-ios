@@ -13,12 +13,11 @@ ctest --test-dir build/minijvm -C Release --output-on-failure
 The host check needs a JDK with Java 8 target support. The initial CMake
 configure downloads a SHA-256-verified archive from GitHub.
 
-The iOS workflow can package the engine for arm64 with `J2MEPLAY_MINIJVM`.
-Local iOS sessions use independent miniJVM instances. Sessions configured with
-a proxy still use the Dart network path. Native MIDlet data is scoped to its
-JAR and instance in a dedicated directory. Existing Dart RMS data is stored
-in a different format. Host tests run six VMs with independent MIDP forms,
-input queues and simulated texture destinations.
+The iOS app uses miniJVM for local JARs, with independent screen, input, sound
+and texture destinations per instance. The native socket and TLS paths share
+a dialer for direct, SOCKS5 and HTTP CONNECT connections. A session imports its
+legacy RMS snapshot on its first native start if it has no native store yet.
+Host tests exercise six VMs in parallel with per-instance input and texture sinks.
 
 The pinned archive contains the upstream LICENSE, Java runtime notices and
 third-party component notices. The boot library includes OpenJDK-derived

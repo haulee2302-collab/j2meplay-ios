@@ -28,7 +28,7 @@ Future<void> importNativeRms(File legacy, Directory nativeData) async {
         throw const FormatException('Kho RMS vượt quá giới hạn của miniJVM');
       }
       final header = BytesBuilder(copy: false)
-        ..addByte(0)
+        ..add(const [0x4d, 0x49, 0x44, 0x52, 0x4d, 0x53, 3, 0, 0])
         ..add((ByteData(2)..setUint16(0, nameBytes.length)).buffer.asUint8List())
         ..add(nameBytes);
       final fields = ByteData(25)

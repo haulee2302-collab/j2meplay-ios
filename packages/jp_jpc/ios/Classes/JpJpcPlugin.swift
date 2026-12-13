@@ -28,14 +28,12 @@ private final class JpcTexture: NSObject, FlutterTexture {
     }
 }
 
-// Local MIDP already draws BGRA pixels in Dart. Upload them directly to a
-// reusable IOSurface pool without passing through the rental stream decoder.
+// The local native renderer presents frames to a reusable IOSurface pool.
 private final class LocalTexture {
     let texture = JpcTexture()
     private let pool: CVPixelBufferPool
     private let allocationLimit = [kCVPixelBufferPoolAllocationThresholdKey as String: 4] as CFDictionary
     private var writable: CVPixelBuffer?
-    private var readable: CVPixelBuffer?
     private(set) var stride = 0
     var onFrame: (() -> Void)?
 
@@ -74,26 +72,6 @@ private final class LocalTexture {
         return base
     }
 
-    func acquireLatest() -> UnsafeMutableRawPointer? {
-        stride = -1
-        guard readable == nil,
-              let pixel = texture.copyPixelBuffer()?.takeRetainedValue(),
-              CVPixelBufferLockBaseAddress(pixel, .readOnly) == kCVReturnSuccess else { return nil }
-        guard let base = CVPixelBufferGetBaseAddress(pixel) else {
-            CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
-            return nil
-        }
-        readable = pixel
-        stride = CVPixelBufferGetBytesPerRow(pixel)
-        return base
-    }
-
-    func finishRead() {
-        guard let pixel = readable else { return }
-        readable = nil
-        CVPixelBufferUnlockBaseAddress(pixel, .readOnly)
-    }
-
     func finish(publish: Bool) {
         guard let pixel = writable else { return }
         writable = nil
@@ -105,36 +83,19 @@ private final class LocalTexture {
     }
 }
 
-// Pass callable C ABI addresses once during registration. Each borrowed buffer
-// is acquired and finished synchronously by Dart before it can close the texture.
-private let acquireLocal: @convention(c) (UnsafeRawPointer, Int32) -> UnsafeMutableRawPointer? = {
-    let local = Unmanaged<LocalTexture>.fromOpaque($0).takeUnretainedValue()
-    return $1 == 0 ? local.acquire() : local.acquireLatest()
-}
-private let localStride: @convention(c) (UnsafeRawPointer) -> Int = {
-    Unmanaged<LocalTexture>.fromOpaque($0).takeUnretainedValue().stride
-}
-private let finishLocal: @convention(c) (UnsafeRawPointer, Int32) -> Void = {
-    let local = Unmanaged<LocalTexture>.fromOpaque($0).takeUnretainedValue()
-    if $1 < 0 {
-        local.finishRead()
-    } else {
-        local.finish(publish: $1 != 0)
-    }
-}
-
 #if JP_MINIJVM
 private let nativeAcquire: @convention(c) (UnsafeRawPointer?, Int32) -> UnsafeMutablePointer<UInt8>? = {
     guard let handle = $0 else { return nil }
-    return acquireLocal(handle, $1)?.assumingMemoryBound(to: UInt8.self)
+    guard $1 == 0 else { return nil }
+    return Unmanaged<LocalTexture>.fromOpaque(handle).takeUnretainedValue().acquire()?.assumingMemoryBound(to: UInt8.self)
 }
 private let nativeStride: @convention(c) (UnsafeRawPointer?) -> Int = {
     guard let handle = $0 else { return 0 }
-    return localStride(handle)
+    return Unmanaged<LocalTexture>.fromOpaque(handle).takeUnretainedValue().stride
 }
 private let nativeFinish: @convention(c) (UnsafeRawPointer?, Int32) -> Void = {
     guard let handle = $0 else { return }
-    finishLocal(handle, $1)
+    Unmanaged<LocalTexture>.fromOpaque(handle).takeUnretainedValue().finish(publish: $1 != 0)
 }
 
 private final class NativeMidlet {
@@ -161,7 +122,6 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
     private let initQueue = DispatchQueue(label: "jp.jpc.metal.init", qos: .userInitiated)
     private var context: MetalContext?
     private var sessions: [Int64: MetalSession] = [:]
-    private var localTextures: [Int64: LocalTexture] = [:]
 #if JP_MINIJVM
     private let nativeQueue = DispatchQueue(label: "jp.minijvm.midlet", qos: .userInitiated, attributes: .concurrent)
     private var nativeMidlets: [Int64: NativeMidlet] = [:]
@@ -237,42 +197,6 @@ public final class JpJpcPlugin: NSObject, FlutterPlugin {
                 jp_play_screen_stop(midlet.screen)
             }
 #endif
-        case "createLocal":
-            guard let args = call.arguments as? [Int], args.count == 2,
-                  args[0] > 0, args[1] > 0,
-                  args[0] <= Int(Int32.max), args[1] <= Int(Int32.max),
-                  args[0] <= Int.max / 4 / args[1] else {
-                result(failure(JpcError.invalid("Invalid MIDP texture size")))
-                return
-            }
-            do {
-                let local = try LocalTexture(width: args[0], height: args[1])
-                let id = registry.register(local.texture)
-                guard id >= 0 else { throw JpcError.invalid("Unable to register MIDP texture") }
-                localTextures[id] = local
-                local.onFrame = { [weak self, weak local] in
-                    DispatchQueue.main.async { [weak self, weak local] in
-                        guard let self = self, let local = local,
-                              self.localTextures[id] === local else { return }
-                        self.registry.textureFrameAvailable(id)
-                    }
-                }
-                result([
-                    id,
-                    Int64(Int(bitPattern: Unmanaged.passUnretained(local).toOpaque())),
-                    unsafeBitCast(acquireLocal, to: Int64.self),
-                    unsafeBitCast(localStride, to: Int64.self),
-                    unsafeBitCast(finishLocal, to: Int64.self)
-                ])
-            } catch {
-                result(failure(error))
-            }
-        case "closeLocal":
-            if let id = (call.arguments as? NSNumber)?.int64Value,
-               localTextures.removeValue(forKey: id) != nil {
-                registry.unregisterTexture(id)
-            }
-            result(nil)
         case "create":
             initQueue.async {
                 do {
@@ -1285,6 +1209,17 @@ private extension JpJpcPlugin {
             guard let screen = jp_play_screen_create() else {
                 registry.unregisterTexture(id)
                 throw JpcError.invalid("Unable to allocate MIDP screen")
+            }
+            if let proxy = args["proxy"] as? [String: Any] {
+                guard let kind = proxy["type"] as? String, kind == "socks5" || kind == "http",
+                      let host = proxy["host"] as? String, let port = proxy["port"] as? Int,
+                      let nativePort = Int32(exactly: port),
+                      jp_play_screen_set_proxy(screen, kind == "socks5" ? 1 : 2, host, nativePort,
+                        proxy["user"] as? String ?? "", proxy["pass"] as? String ?? "") != 0 else {
+                    jp_play_screen_destroy(screen)
+                    registry.unregisterTexture(id)
+                    throw JpcError.invalid("Cấu hình proxy không hợp lệ")
+                }
             }
             let midlet = NativeMidlet(id: id, texture: local, screen: screen)
             nativeMidlets[id] = midlet

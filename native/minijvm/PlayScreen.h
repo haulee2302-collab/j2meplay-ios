@@ -4,6 +4,15 @@
 #include "jvm.h"
 #include "IosSession.h"
 
+typedef struct {
+    int kind;
+    char host[256];
+    char port[6];
+    char user[256];
+    char password[256];
+} JpProxy;
+
+int jp_play_screen_proxy_for_vm(MiniJVM *vm, JpProxy *proxy);
 int jp_play_screen_register(MiniJVM *vm, JpPlayScreen *screen);
 void jp_play_screen_unbind(JpPlayScreen *screen);
 int jp_play_screen_is_stopped(JpPlayScreen *screen);

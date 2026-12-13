@@ -2,19 +2,12 @@ name: Build iOS IPA (chưa ký)
 
 on:
   workflow_dispatch:
-    inputs:
-      mini_jvm:
-        description: "Bật miniJVM thử nghiệm"
-        default: true
-        type: boolean
   push:
     branches: [main, ios-aot-build126]
 
 jobs:
   build:
     runs-on: macos-latest
-    env:
-      BUILD_MINIJVM: ${{ (github.event_name == 'push' && github.ref_name == 'ios-aot-build126') || inputs.mini_jvm }}
     steps:
       - uses: actions/checkout@v4
 
@@ -61,20 +54,17 @@ jobs:
           "$RUNNER_TEMP/jpc_stream_check"
 
       - uses: actions/setup-java@v4
-        if: env.BUILD_MINIJVM == 'true'
         with:
           distribution: temurin
           java-version: '21'
 
       - name: Kiểm thử miniJVM và MIDP
-        if: env.BUILD_MINIJVM == 'true'
         run: |
           cmake -S native/minijvm -B "$RUNNER_TEMP/minijvm-host" -DCMAKE_BUILD_TYPE=Release -DJ2MEPLAY_MINIJVM_HOST_CHECK=ON
           cmake --build "$RUNNER_TEMP/minijvm-host" --parallel
           ctest --test-dir "$RUNNER_TEMP/minijvm-host" --output-on-failure
 
       - name: Biên dịch và đóng gói miniJVM cho iPhone
-        if: env.BUILD_MINIJVM == 'true'
         run: |
           cmake -S native/minijvm -B "$RUNNER_TEMP/minijvm-iphone" -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphoneos -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/minijvm-iphone" --parallel
@@ -97,7 +87,6 @@ jobs:
           cp "$RUNNER_TEMP/minijvm-host/_deps/jarbox_midp-src/J2MEEmulator/NativeBridge/jvm_bridge.h" "$RUNNER_TEMP/minijvm-sources/jarbox/NativeBridge/"
 
       - uses: actions/upload-artifact@v4
-        if: env.BUILD_MINIJVM == 'true'
         with:
           name: J2MEPlay-miniJVM-source
           path: ${{ runner.temp }}/minijvm-sources
@@ -106,15 +95,10 @@ jobs:
       - name: Phân tích Dart
         run: flutter analyze --no-fatal-infos --no-fatal-warnings
 
-      - name: Kiểm thử Dart JVM
-        run: |
-          flutter test
-          for check in gfx_check jar_check midp_check scheduler_check http_check; do
-            dart --packages=.dart_tool/package_config.json "vmtest/bin/$check.dart"
-          done
+      - run: flutter test
 
       - name: Build (không ký)
-        run: flutter build ios --release --no-codesign --dart-define=J2MEPLAY_MINIJVM="$BUILD_MINIJVM" --dart-define=GOOGLE_IOS_CLIENT_ID=${{ vars.GOOGLE_IOS_CLIENT_ID || '104863017124-fhfdvvsmfkni5nq9dim3o0a0fl0jqakl.apps.googleusercontent.com' }}
+        run: flutter build ios --release --no-codesign --dart-define=GOOGLE_IOS_CLIENT_ID=${{ vars.GOOGLE_IOS_CLIENT_ID || '104863017124-fhfdvvsmfkni5nq9dim3o0a0fl0jqakl.apps.googleusercontent.com' }}
 
       - name: Đóng gói IPA chưa ký
         run: |

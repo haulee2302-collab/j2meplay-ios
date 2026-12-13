@@ -27,8 +27,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 else()
   list(APPEND sources "${vm}/utils/sljit/sljitLir.c")
 endif()
+include(EmbeddedNetwork.cmake)
 add_library(j2meplay_minijvm STATIC
-  FrameSink.c ${sources} "${vm}/utils/mimalloc/src/static.c"
+  FrameSink.c PlayScreen.c NativeProxy.c ${sources} "${vm}/utils/mimalloc/src/static.c"
 )
 set_target_properties(j2meplay_minijvm PROPERTIES C_STANDARD 99 C_STANDARD_REQUIRED YES)
 target_include_directories(j2meplay_minijvm PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}" "${vm}/jvm" "${vm}/utils"
@@ -57,6 +58,7 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
 endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
   include(IosRenderer.cmake)
+  target_include_directories(j2meplay_minijvm_renderer PRIVATE "${vm}/utils/https/mbedtls/include")
 endif()
 if(J2MEPLAY_MINIJVM_HOST_CHECK)
   find_package(Java 9 REQUIRED COMPONENTS Development)
@@ -106,7 +108,7 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
             jp_play_screen_destroy(play_screen);]=] launcher "${launcher}")
   file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/HostLauncher.c"
        CONTENT "#include \"PlayScreen.h\"\n#include \"IosSession.h\"\nvoid jp_host_canvas_register(MiniJVM *vm);\n@launcher@" @ONLY)
-  add_executable(j2meplay_minijvm_host "${CMAKE_CURRENT_BINARY_DIR}/HostLauncher.c" PlayScreen.c HostCanvas.c)
+  add_executable(j2meplay_minijvm_host "${CMAKE_CURRENT_BINARY_DIR}/HostLauncher.c" HostCanvas.c)
   target_include_directories(j2meplay_minijvm_host PRIVATE "${vm}")
   if(MSVC)
     target_compile_options(j2meplay_minijvm_host PRIVATE /utf-8)
@@ -149,7 +151,7 @@ if(J2MEPLAY_MINIJVM_HOST_CHECK)
     -bootclasspath "${runtime_jar}" -cp "${midp_jar}${classpath_separator}${midlet_jar}"
     javax.microedition.lcdui.PlayScreenCheck)
   set_tests_properties(miniJVM.lcdui PROPERTIES TIMEOUT 30)
-  add_executable(j2meplay_minijvm_multi_check HostMultiVm.c PlayScreen.c)
+  add_executable(j2meplay_minijvm_multi_check HostMultiVm.c)
   target_link_libraries(j2meplay_minijvm_multi_check PRIVATE j2meplay_minijvm)
   add_dependencies(j2meplay_minijvm_multi_check j2meplay_minijvm_midp)
   add_test(NAME miniJVM.multiple_vms COMMAND j2meplay_minijvm_multi_check

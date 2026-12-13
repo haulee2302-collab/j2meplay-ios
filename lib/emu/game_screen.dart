@@ -1,4 +1,3 @@
-import 'screens_ui.dart';
 import 'package:flutter/material.dart';
 
 import '../game/keypad.dart';
@@ -33,28 +32,9 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
   late LocalInstance _inst;
   bool showPad = true, menu = false;
   final GlobalKey<HiddenKeyboardState> _kb = GlobalKey();
-  final GlobalKey<MidpScreenViewState> _midpScreen = GlobalKey();
   GlobalKey<NativeMidpScreenViewState> _nativeScreen = GlobalKey();
   Object? _nativeScreenRevision;
   bool _clearingData = false;
-  final Set<String> _editingKeys = {};
-
-  late final EmuKeys _keypad = EmuKeys((key, phase) {
-    final field = _midpScreen.currentState;
-    final digit = key.length == 1 && '0123456789'.contains(key);
-    if (phase == 'up' && _editingKeys.remove(key)) return;
-    if (phase != 'up' && (digit || key == 'BACKSPACE') &&
-        (field?.editFromKeypad(digit ? key : null) ?? false)) {
-      if (phase == 'down') _editingKeys.add(key);
-      return;
-    }
-    s.keys.key(key, phase);
-  }, (text) {
-    if (_midpScreen.currentState?.editFromKeypad(text) ?? false) {
-      return;
-    }
-    s.typeChar(text);
-  });
 
   Future<void> _clearData() async {
     if (_clearingData) return;
@@ -144,7 +124,6 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
       if (revision != _nativeScreenRevision) {
         _nativeScreenRevision = revision;
         _nativeScreen = GlobalKey();
-        _editingKeys.clear();
       }
     });
   }
@@ -260,7 +239,6 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
                                 onPointerCancel: (e) => touch('up', e.localPosition),
                                 child: EmuFramePixels(s),
                               ),
-                            if (s.midp?.form != null) Positioned.fill(child: MidpScreenView(key: _midpScreen, midp: s.midp!)),
                             if (s.nativeScreen case final screen?)
                               Positioned.fill(
                                 key: ValueKey(screen['id']),
@@ -328,7 +306,7 @@ class _LocalGameScreenState extends State<LocalGameScreen> {
         ),
         if (showPad) ...[
           Divider(height: 1, color: _line),
-          Container(color: _panel, child: Keypad(_keypad)),
+          Container(color: _panel, child: Keypad(s.keys)),
         ],
         HiddenKeyboard(key: _kb, onChar: s.typeChar, onKey: (k) => s.keys.key(k, 'press')),
         Container(color: _panel, height: MediaQuery.of(context).padding.bottom),

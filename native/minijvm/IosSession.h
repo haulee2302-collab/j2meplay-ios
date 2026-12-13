@@ -21,6 +21,8 @@ char *jp_play_screen_copy(JpPlayScreen *screen);
 void jp_play_screen_free(char *text);
 int jp_play_screen_post(JpPlayScreen *screen, const char *event);
 void jp_play_screen_stop(JpPlayScreen *screen);
+int jp_play_screen_set_proxy(JpPlayScreen *screen, int32_t kind, const char *host, int32_t port,
+                             const char *user, const char *password);
 void jp_play_input_post(JpPlayScreen *screen, int32_t type, int32_t x, int32_t y, int32_t code);
 
 int32_t jp_ios_session_run(const char *resources, const char *jar, const char *save_root,

@@ -3,6 +3,7 @@
 #include "jvm_util.h"
 #include "spinlock.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,6 +29,7 @@ struct JpPlayScreen {
     int publishing;
     int presented;
     JpIosTexture texture;
+    JpProxy proxy;
 };
 
 static spinlock_t lock = {0};
@@ -38,6 +40,34 @@ static JpPlayScreen *find_screen(MiniJVM *vm) {
         if (screen->vm == vm) return screen;
     }
     return NULL;
+}
+
+int jp_play_screen_set_proxy(JpPlayScreen *screen, int32_t kind, const char *host, int32_t port,
+                             const char *user, const char *password) {
+    if (!screen || (kind != 1 && kind != 2) || !host || !host[0] ||
+        port < 1 || port > 65535 || !user || !password ||
+        strlen(host) >= sizeof screen->proxy.host || strlen(user) >= sizeof screen->proxy.user ||
+        strlen(password) >= sizeof screen->proxy.password) return 0;
+    spin_lock(&lock);
+    int configured = !screen->vm && !screen->stopping;
+    if (configured) {
+        screen->proxy.kind = kind;
+        strcpy(screen->proxy.host, host);
+        snprintf(screen->proxy.port, sizeof screen->proxy.port, "%d", port);
+        strcpy(screen->proxy.user, user);
+        strcpy(screen->proxy.password, password);
+    }
+    spin_unlock(&lock);
+    return configured;
+}
+
+int jp_play_screen_proxy_for_vm(MiniJVM *vm, JpProxy *proxy) {
+    spin_lock(&lock);
+    JpPlayScreen *screen = find_screen(vm);
+    int configured = screen && screen->proxy.kind;
+    if (configured) *proxy = screen->proxy;
+    spin_unlock(&lock);
+    return configured;
 }
 
 int jp_play_screen_is_stopped(JpPlayScreen *screen) {

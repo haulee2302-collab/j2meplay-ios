@@ -1,14 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:j2meplay/emu/frame_view.dart';
-import 'package:j2meplay/emu/screens_ui.dart';
+import 'package:j2meplay/emu/native_screen.dart';
 import 'package:j2meplay/emu/session.dart';
 import 'package:j2meplay/emu/store.dart';
 import 'package:j2meplay/game/connection.dart';
 import 'package:j2meplay/game/keypad.dart';
-import 'package:j2meplay/jvm/jar.dart';
-import 'package:j2meplay/jvm/midp.dart';
-import 'package:j2meplay/jvm/vm.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _Keys implements KeyTarget {
@@ -57,29 +54,29 @@ void main() {
 
   testWidgets('MIDP keypad edits a password TextBox and honors its length',
       (tester) async {
-    final vm = createVm();
-    final midp = Midp(vm, 120, 160, {})..install();
-    final form = JObject(vm.loadClass('javax/microedition/lcdui/TextBox'));
-    form.f['\$cons'] = 0x10000;
-    form.f['\$max'] = 2;
-    form.f['\$text'] = vm.str('');
-    midp.setCurrent(form);
-    final screen = GlobalKey<MidpScreenViewState>();
-    await tester.pumpWidget(MaterialApp(
-        home: Scaffold(
-      body: MidpScreenView(key: screen, midp: midp),
-    )));
-    expect(tester.takeException(), isNull);
-    final state = screen.currentState!;
-    expect(state.editFromKeypad('a'), isTrue);
-    expect(state.editFromKeypad('2'), isTrue);
-    expect(state.editFromKeypad('z'), isTrue);
-    expect(vm.jstr(form.f['\$text']), 'a2');
-    expect(state.editFromKeypad(null), isTrue);
-    expect(vm.jstr(form.f['\$text']), 'a');
+    final session = EmuSession(
+      const LocalInstance('a', 'Game', 'a.jar', 120, 160, 30, false, false, 0),
+    );
+    final key = GlobalKey<NativeMidpScreenViewState>();
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: NativeMidpScreenView(
+      key: key,
+      session: session,
+      screen: {
+        'id': 1, 'kind': 'textbox', 'title': 'Mật khẩu',
+        'items': [{'kind': 'field', 'text': '', 'constraints': 0x10000, 'max': 2}],
+        'commands': [],
+      },
+    ))));
+    final field = tester.widget<TextField>(find.byType(TextField));
+    expect(field.obscureText, isTrue);
+    expect(key.currentState!.editFromKeypad('a'), isTrue);
+    expect(key.currentState!.editFromKeypad('2'), isTrue);
+    expect(key.currentState!.editFromKeypad('z'), isTrue);
+    expect(field.controller!.text, 'a2');
+    expect(key.currentState!.editFromKeypad(null), isTrue);
+    expect(field.controller!.text, 'a');
     await tester.pumpWidget(const SizedBox.shrink());
-    midp.destroy();
-    vm.stop();
+    session.dispose();
   });
 
   testWidgets('A local viewer displays native texture ID zero', (tester) async {

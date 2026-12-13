@@ -1,4 +1,3 @@
-import '../emu/screens_ui.dart';
 import '../emu/native_screen.dart';
 import 'package:flutter/material.dart';
 
@@ -379,7 +378,6 @@ class _LocalFloatViewState extends State<_LocalFloatView> {
                       alignment: Alignment.center,
                       child: Text(ses.status, maxLines: 3, textAlign: TextAlign.center, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: ses.error ? Jp.danger : const Color(0xFF1769D9))),
                     ),
-                  if (ses.midp?.form != null) Positioned.fill(child: MidpScreenView(midp: ses.midp!)),
                   if (ses.nativeScreen case final screen?)
                     Positioned.fill(child: NativeMidpScreenView(key: ValueKey(screen['id']), session: ses, screen: screen)),
                 ]));
